@@ -74,11 +74,11 @@ export function mulberry32(seed: number): () => number {
 const PLAYER_RADIUS = 0.38;
 const STANDING_HEIGHT = 1.85;
 const STANDING_EYE = 1.65;
-const BASE_WALK_SPEED = 4.85;
+const BASE_WALK_SPEED = 5.15;
 const SPRINT_SPEED_MULT = 1.52;
 const ADS_SPEED_MULT = 0.62;
 const DOWNED_SPEED = 1.35;
-const HEALTH_REGEN_DELAY = 3.5;
+const HEALTH_REGEN_DELAY = 3.0;
 const MAX_PITCH = 1.46;
 const REVIVE_DURATION = 4.0;
 
@@ -109,7 +109,7 @@ const PAP_UPGRADE_DURATION = 3.2;
 const PAP_CLAIM_DURATION = 14.0;
 
 const MAX_ACTIVE_ZOMBIES = 24;
-const MAX_ACTIVE_HELLHOUNDS = 8;
+const MAX_ACTIVE_HELLHOUNDS = 6;
 const BETWEEN_ROUND_DURATION = 5.0;
 
 const MAX_DROPS_PER_ROUND = 4;
@@ -153,10 +153,14 @@ const WEAPON_TIER: Record<WeaponId, number> = {
   ak74u: 3.0,
   stg44: 3.2,
   l96a1: 3.4,
+  ppsh41: 3.8,
   galil: 4.0,
   rpk: 4.2,
+  mg42: 4.4,
   raygun: 4.8,
+  raygun_mk2: 4.9,
   thundergun: 5.0,
+  wunderwaffe: 5.2,
 };
 
 // Interactable candidate kinds (numeric enum for zero-alloc best tracking)
@@ -276,9 +280,17 @@ function buildStaticColliders(): AABB[] {
   out.push(makeRotatedAABB(ps.x, ps.z, 1.0, 2.2, 0.65, ps.rotationY, 'power_switch'));
   const pap = MAP_DATA.packAPunch;
   out.push(makeRotatedAABB(pap.x, pap.z, 2.24, 2.8, 1.24, pap.rotationY, 'pack_a_punch'));
+  for (let i = 0; i < MAP_DATA.armorBenches.length; i++) {
+    const ab = MAP_DATA.armorBenches[i];
+    out.push(makeRotatedAABB(ab.x, ab.z, 1.45, 1.55, 0.95, ab.rotationY, `armor_bench_${ab.id}`));
+  }
+  for (let i = 0; i < MAP_DATA.ammoCaches.length; i++) {
+    const ac = MAP_DATA.ammoCaches[i];
+    out.push(makeRotatedAABB(ac.x, ac.z, 1.35, 0.9, 0.85, ac.rotationY, `ammo_cache_${ac.id}`));
+  }
   for (let i = 0; i < MAP_DATA.lights.length; i++) {
     const ld = MAP_DATA.lights[i];
-    if (ld.mode === 'fire') {
+    if (ld.mode === 'fire' && ld.zone === 'courtyard') {
       out.push({
         minX: ld.x - 0.38,
         maxX: ld.x + 0.38,
@@ -575,7 +587,9 @@ function calcZombieHealth(round: number): number {
   const r = Math.max(1, Math.floor(round));
   if (r === 1) return 150;
   if (r <= 9) return 150 + (r - 1) * 100;
-  return Math.round(950 * Math.pow(1.1, r - 9));
+  if (r <= 25) return Math.round(950 * Math.pow(1.085, r - 9));
+  if (r <= 35) return Math.min(5500, Math.round(3505 + (r - 25) * 199.5));
+  return 5500;
 }
 
 function calcRoundZombieCount(round: number, isHellhound: boolean): number {

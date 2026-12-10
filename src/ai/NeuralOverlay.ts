@@ -28,20 +28,20 @@ export interface NeuralOverlayCallbacks {
 interface TacticDisplayMeta {
   id: DiscoveredTacticId;
   shortLabel: string;
-  tone: 'emerald' | 'cobalt' | 'crimson' | 'brass';
+  tone: 'emerald' | 'sky' | 'crimson' | 'amber';
 }
 
 const TACTIC_CATALOG: readonly TacticDisplayMeta[] = [
-  { id: 'horde_kiting', shortLabel: 'HORDE KITING', tone: 'emerald' },
-  { id: 'headshot_precision', shortLabel: 'HEADSHOT LOCK', tone: 'crimson' },
-  { id: 'knife_economy', shortLabel: 'KNIFE ECONOMY', tone: 'crimson' },
-  { id: 'wall_avoidance', shortLabel: 'WALL AVOID', tone: 'cobalt' },
-  { id: 'safe_reload', shortLabel: 'SAFE RELOAD', tone: 'brass' },
-  { id: 'sector_expansion', shortLabel: 'DOOR RUSH', tone: 'brass' },
-  { id: 'power_perk_rush', shortLabel: 'POWER/PERK', tone: 'cobalt' },
-  { id: 'crowd_grenade', shortLabel: 'CROWD GRENADE', tone: 'crimson' },
-  { id: 'powerup_intercept', shortLabel: 'DROP INTERCEPT', tone: 'emerald' },
-  { id: 'weapon_upgrade', shortLabel: 'UPGRADE', tone: 'cobalt' },
+  { id: 'horde_kiting', shortLabel: 'Horde Kiting', tone: 'emerald' },
+  { id: 'headshot_precision', shortLabel: 'Headshot Lock', tone: 'crimson' },
+  { id: 'knife_economy', shortLabel: 'Knife Economy', tone: 'crimson' },
+  { id: 'wall_avoidance', shortLabel: 'Wall Avoid', tone: 'sky' },
+  { id: 'safe_reload', shortLabel: 'Safe Reload', tone: 'amber' },
+  { id: 'sector_expansion', shortLabel: 'Door Rush', tone: 'amber' },
+  { id: 'power_perk_rush', shortLabel: 'Power & Perks', tone: 'sky' },
+  { id: 'crowd_grenade', shortLabel: 'Frag Clear', tone: 'crimson' },
+  { id: 'powerup_intercept', shortLabel: 'Drop Pickup', tone: 'emerald' },
+  { id: 'weapon_upgrade', shortLabel: 'Upgrades', tone: 'sky' },
 ];
 
 interface OutputMotorMeta {
@@ -52,17 +52,17 @@ interface OutputMotorMeta {
 }
 
 const OUTPUT_MOTORS: readonly OutputMotorMeta[] = [
-  { short: 'FWD', bipolar: true, activeColor: '#22c55e', negColor: '#d9a441' },
-  { short: 'STR', bipolar: true, activeColor: '#38bdf8', negColor: '#d9a441' },
-  { short: 'YAW', bipolar: true, activeColor: '#38bdf8', negColor: '#f2c66d' },
-  { short: 'PIT', bipolar: true, activeColor: '#38bdf8', negColor: '#f2c66d' },
+  { short: 'FWD', bipolar: true, activeColor: '#22c55e', negColor: '#f59e0b' },
+  { short: 'STR', bipolar: true, activeColor: '#38bdf8', negColor: '#f59e0b' },
+  { short: 'YAW', bipolar: true, activeColor: '#38bdf8', negColor: '#fbbf24' },
+  { short: 'PIT', bipolar: true, activeColor: '#38bdf8', negColor: '#fbbf24' },
   { short: 'SPR', bipolar: false, activeColor: '#22c55e', negColor: '#22c55e' },
   { short: 'FIRE', bipolar: false, activeColor: '#ef4444', negColor: '#ef4444' },
   { short: 'ADS', bipolar: false, activeColor: '#38bdf8', negColor: '#38bdf8' },
-  { short: 'RLD', bipolar: false, activeColor: '#f2c66d', negColor: '#f2c66d' },
+  { short: 'RLD', bipolar: false, activeColor: '#fbbf24', negColor: '#fbbf24' },
   { short: 'KNF', bipolar: false, activeColor: '#ef4444', negColor: '#ef4444' },
-  { short: 'USE', bipolar: false, activeColor: '#f2c66d', negColor: '#f2c66d' },
-  { short: 'GRN', bipolar: false, activeColor: '#f97316', negColor: '#f97316' },
+  { short: 'USE', bipolar: false, activeColor: '#fbbf24', negColor: '#fbbf24' },
+  { short: 'GRN', bipolar: false, activeColor: '#fb923c', negColor: '#fb923c' },
   { short: 'SWP', bipolar: false, activeColor: '#38bdf8', negColor: '#38bdf8' },
 ];
 
@@ -71,11 +71,11 @@ const NET_REDRAW_INTERVAL_MS = 40; // ~25 Hz canvas refresh (<0.3ms/frame averag
 const TACTIC_HOLD_MS = 480; // Keeps fast transient tactics legible without flicker
 const MAX_TOP_EDGES = 56;
 
-// Downsampled visual column sizes for crisp 344x196 canvas readability (zero-GC)
-const VIS_IN_COUNT = 32; // 64 sensors pooled 2:1 into 5 clear tactical banks
-const VIS_ENC_COUNT = 24; // 128 encoder units pooled
-const VIS_GRU_COUNT = 24; // 128 GRU recurrent state units pooled
-const VIS_HEAD_COUNT = 16; // 64 head units pooled
+// Downsampled visual column sizes for crisp 380x210 canvas readability (zero-GC)
+const VIS_IN_COUNT = 32;
+const VIS_ENC_COUNT = 24;
+const VIS_GRU_COUNT = 24;
+const VIS_HEAD_COUNT = 16;
 
 type ChartMode = 'fitness' | 'combat';
 
@@ -83,7 +83,7 @@ function formatShortBrainLabel(brain: NeuralNetJSON, compact: boolean): string {
   const lowerId = brain.id.toLowerCase();
   const lowerName = brain.name.toLowerCase();
   if (lowerId === 'champion' || lowerName.includes('champion')) {
-    return compact ? 'CHAMP' : 'Champion';
+    return compact ? 'Champ' : 'Champion';
   }
   if (lowerId.startsWith('live') || lowerName.includes('live')) {
     return `Live G${brain.generation}`;
@@ -103,7 +103,7 @@ export class NeuralOverlay {
   // Root & panel elements
   private readonly rootEl: HTMLDivElement;
   private readonly panelEl: HTMLElement;
-  private readonly statusTextEl: HTMLSpanElement;
+  private readonly statusPillEl: HTMLSpanElement;
   private readonly collapseBtnEl: HTMLButtonElement;
   private readonly pilotBtnEl: HTMLButtonElement;
   private readonly pilotBtnTextEl: HTMLSpanElement;
@@ -119,8 +119,8 @@ export class NeuralOverlay {
   // Live Neural Canvas
   private readonly netCanvas: HTMLCanvasElement;
   private readonly netCtx: CanvasRenderingContext2D | null;
-  private netLogicalW = 344;
-  private netLogicalH = 196;
+  private netLogicalW = 380;
+  private netLogicalH = 210;
   private netDpr = 1;
 
   // Precomputed node positions (recomputed only when canvas logical size changes)
@@ -148,7 +148,7 @@ export class NeuralOverlay {
   private readonly edgeAbs = new Float32Array(MAX_TOP_EDGES);
   private readonly edgeIsMem = new Uint8Array(MAX_TOP_EDGES);
 
-  // Thought & Tactics Strip
+  // Decision & Tactics Strip
   private readonly thoughtTextEl: HTMLSpanElement;
   private readonly tacticPillEls = new Map<DiscoveredTacticId, HTMLSpanElement>();
   private readonly tacticHoldUntil = new Float64Array(TACTIC_CATALOG.length);
@@ -160,21 +160,23 @@ export class NeuralOverlay {
   private readonly genCounterEl: HTMLSpanElement;
   private readonly paramCounterEl: HTMLSpanElement;
 
-  // Evolution Lab Modal
+  // AI Training Lab Modal
   private readonly labModalEl: HTMLDivElement;
   private readonly labCardEl: HTMLDivElement;
   private readonly labCloseBtnEl: HTMLButtonElement;
   private readonly labKpiGensEl: HTMLSpanElement;
-  private readonly labKpiPopEl: HTMLSpanElement;
   private readonly labKpiEpisodesEl: HTMLSpanElement;
   private readonly labKpiParamsEl: HTMLSpanElement;
-  private readonly labKpiTacticsEl: HTMLSpanElement;
+  private readonly labKpiPeakRoundEl: HTMLSpanElement;
+  private readonly labKpiPeakFitnessEl: HTMLSpanElement;
   private readonly labTabFitnessEl: HTMLButtonElement;
   private readonly labTabCombatEl: HTMLButtonElement;
   private readonly labChartCanvas: HTMLCanvasElement;
   private readonly labChartCtx: CanvasRenderingContext2D | null;
   private readonly labTooltipEl: HTMLDivElement;
+  private readonly labTableCountEl: HTMLSpanElement;
   private readonly labTableBodyEl: HTMLTableSectionElement;
+  private readonly labTacticsCountEl: HTMLSpanElement;
   private readonly labTacticsGridEl: HTMLDivElement;
   private readonly labTechCardEls = new Map<DiscoveredTacticId, HTMLElement>();
   private readonly labLoadBtnMap = new Map<string, HTMLButtonElement>();
@@ -218,14 +220,14 @@ export class NeuralOverlay {
     this.callbacks = callbacks;
 
     // ------------------------------------------------------------------------
-    // 1. Build Root Container & Top-Right Tactical Neural Panel
+    // 1. Build Root Container & Top-Right Clean AI Pilot Instrumentation Panel
     // ------------------------------------------------------------------------
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'nl-root';
 
     this.panelEl = document.createElement('section');
     this.panelEl.className = 'nl-panel';
-    this.panelEl.setAttribute('aria-label', 'Project Lazarus Neural Pilot HUD');
+    this.panelEl.setAttribute('aria-label', 'AI Pilot Telemetry Panel');
     this.blockCanvasEvents(this.panelEl);
 
     // Header
@@ -242,39 +244,26 @@ export class NeuralOverlay {
     statusDot.className = 'nl-status-dot';
     statusDot.setAttribute('aria-hidden', 'true');
 
-    const brandTitles = document.createElement('div');
-    brandTitles.className = 'nl-brand-titles';
+    const titleText = document.createElement('span');
+    titleText.className = 'nl-panel-title';
+    titleText.textContent = 'AI PILOT';
 
-    const badgeTitle = document.createElement('div');
-    badgeTitle.className = 'nl-badge-title';
-    badgeTitle.appendChild(document.createTextNode('PROJECT LAZARUS '));
-    const slash = document.createElement('span');
-    slash.className = 'nl-slash';
-    slash.textContent = '//';
-    badgeTitle.appendChild(slash);
-    badgeTitle.appendChild(document.createTextNode(' NEURAL PILOT'));
+    this.statusPillEl = document.createElement('span');
+    this.statusPillEl.className = 'nl-status-pill';
+    this.statusPillEl.textContent = 'Active';
 
-    this.statusTextEl = document.createElement('span');
-    this.statusTextEl.className = 'nl-status-text';
-    this.statusTextEl.textContent = 'AI PILOT ACTIVE';
-
-    brandTitles.append(badgeTitle, this.statusTextEl);
-    brand.append(statusDot, brandTitles);
-
-    const headerRight = document.createElement('div');
-    headerRight.className = 'nl-header-right';
+    brand.append(statusDot, titleText, this.statusPillEl);
 
     this.collapseBtnEl = document.createElement('button');
     this.collapseBtnEl.type = 'button';
     this.collapseBtnEl.className = 'nl-collapse-btn';
-    this.collapseBtnEl.title = 'Collapse / Expand Neural Telemetry [N]';
-    this.collapseBtnEl.textContent = '▾ [N]';
+    this.collapseBtnEl.title = 'Toggle AI Pilot panel [N]';
+    this.collapseBtnEl.textContent = 'Hide [N]';
     this.bindClick(this.collapseBtnEl, () => this.toggleCollapsed());
 
-    headerRight.appendChild(this.collapseBtnEl);
-    headerTop.append(brand, headerRight);
+    headerTop.append(brand, this.collapseBtnEl);
 
-    // Quick Action Row: TAKE OVER [TAB] | 1x 2x 4x | EVOLUTION LAB
+    // Action Row: Take Over [Tab] | 1x 2x 4x | AI Lab
     const actionsRow = document.createElement('div');
     actionsRow.className = 'nl-actions-row';
 
@@ -282,10 +271,10 @@ export class NeuralOverlay {
     this.pilotBtnEl.type = 'button';
     this.pilotBtnEl.className = 'nl-pilot-btn';
     this.pilotBtnTextEl = document.createElement('span');
-    this.pilotBtnTextEl.textContent = 'TAKE OVER';
+    this.pilotBtnTextEl.textContent = 'Take Over';
     const tabKbd = document.createElement('span');
     tabKbd.className = 'nl-kbd-mini';
-    tabKbd.textContent = 'TAB';
+    tabKbd.textContent = 'Tab';
     this.pilotBtnEl.append(this.pilotBtnTextEl, tabKbd);
     this.bindClick(this.pilotBtnEl, () => this.callbacks.onToggleAIPilot());
 
@@ -298,8 +287,8 @@ export class NeuralOverlay {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'nl-speed-btn' + (spd === 1 ? ' is-active' : '');
-      btn.textContent = `${spd}×`;
-      btn.title = `Set Simulation Speed to ${spd}×`;
+      btn.textContent = `${spd}x`;
+      btn.title = `Set simulation speed to ${spd}x`;
       this.bindClick(btn, () => this.callbacks.onSetSimSpeed(spd));
       this.speedBtnMap.set(spd, btn);
       speedGroup.appendChild(btn);
@@ -308,9 +297,9 @@ export class NeuralOverlay {
     this.labBtnEl = document.createElement('button');
     this.labBtnEl.type = 'button';
     this.labBtnEl.className = 'nl-lab-btn';
-    this.labBtnEl.title = 'Open Evolution Lab, Learning Curve & Discovered Techniques';
+    this.labBtnEl.title = 'Open AI Training Lab';
     const labLabel = document.createElement('span');
-    labLabel.textContent = 'EVOLUTION LAB';
+    labLabel.textContent = 'AI Lab';
     this.labCountEl = document.createElement('span');
     this.labCountEl.className = 'nl-lab-count';
     this.labCountEl.textContent = String(bundle.discoveredTactics.length);
@@ -321,25 +310,25 @@ export class NeuralOverlay {
     header.append(headerTop, actionsRow);
 
     // ------------------------------------------------------------------------
-    // 2. Collapsible Body: Brain Selector, Live Neural Graph, Thought, Tactics, Evolve
+    // 2. Collapsible Body: Checkpoint Selector, Live Neural Graph, Decision, Tactics, Evolve
     // ------------------------------------------------------------------------
     const body = document.createElement('div');
     body.className = 'nl-body';
 
-    // Brain Checkpoint Selector Row
+    // Checkpoint Selector Row
     const brainBar = document.createElement('div');
     brainBar.className = 'nl-brain-bar';
 
     const brainLabel = document.createElement('span');
     brainLabel.className = 'nl-brain-label';
-    brainLabel.textContent = 'BRAIN';
+    brainLabel.textContent = 'Model';
 
     this.brainPillsEl = document.createElement('div');
     this.brainPillsEl.className = 'nl-brain-pills';
 
     this.brainSelectEl = document.createElement('select');
     this.brainSelectEl.className = 'nl-brain-select';
-    this.brainSelectEl.setAttribute('aria-label', 'Select Brain Generation');
+    this.brainSelectEl.setAttribute('aria-label', 'Select Model Checkpoint');
     const onSelectChange = () => {
       if (this.brainSelectEl.value) {
         this.callbacks.onSelectBrain(this.brainSelectEl.value);
@@ -350,47 +339,48 @@ export class NeuralOverlay {
 
     brainBar.append(brainLabel, this.brainPillsEl, this.brainSelectEl);
 
-    // Live Neural Network Canvas Viewport
+    // Live Neural Network Canvas Viewport (380x210 logical px)
     const canvasFrame = document.createElement('div');
     canvasFrame.className = 'nl-canvas-frame';
 
     this.netCanvas = document.createElement('canvas');
     this.netCanvas.className = 'nl-net-canvas';
-    this.netCanvas.setAttribute('aria-label', 'Live Recurrent Neural Network Firing Visualizer');
+    this.netCanvas.setAttribute('aria-label', 'Live Recurrent Neural Network Visualizer');
     this.netCtx = this.netCanvas.getContext('2d', { alpha: false });
 
     const canvasLegend = document.createElement('div');
     canvasLegend.className = 'nl-canvas-legend';
 
     const archSpan = document.createElement('span');
-    archSpan.textContent = `${NN_INPUT_SIZE}→${NN_ENCODER_SIZE}→GRU(${NN_GRU_HIDDEN_SIZE})→${NN_HEAD_HIDDEN_SIZE}→${NN_OUTPUT_SIZE}`;
+    archSpan.className = 'nl-arch-text';
+    archSpan.textContent = `${NN_INPUT_SIZE}→${NN_ENCODER_SIZE}→GRU${NN_GRU_HIDDEN_SIZE}→${NN_HEAD_HIDDEN_SIZE}→${NN_OUTPUT_SIZE}`;
 
     const legendKeys = document.createElement('span');
     legendKeys.className = 'nl-legend-keys';
     legendKeys.append(
-      this.makeLegendItem('nl-swatch-excite', 'EXCIT'),
-      this.makeLegendItem('nl-swatch-mem', 'MEM'),
-      this.makeLegendItem('nl-swatch-inhibit', 'INHIB')
+      this.makeLegendItem('nl-swatch-excite', 'Excite'),
+      this.makeLegendItem('nl-swatch-mem', 'Memory'),
+      this.makeLegendItem('nl-swatch-inhibit', 'Inhibit')
     );
 
     canvasLegend.append(archSpan, legendKeys);
     canvasFrame.append(this.netCanvas, canvasLegend);
 
-    // Live Thought Telemetry Ticker
+    // Current Decision Pill
     const thoughtBar = document.createElement('div');
     thoughtBar.className = 'nl-thought-bar';
 
-    const caret = document.createElement('span');
-    caret.className = 'nl-thought-caret';
-    caret.textContent = '>';
+    const decisionTag = document.createElement('span');
+    decisionTag.className = 'nl-decision-tag';
+    decisionTag.textContent = 'Decision';
 
     this.thoughtTextEl = document.createElement('span');
     this.thoughtTextEl.className = 'nl-thought-text';
-    this.thoughtTextEl.textContent = 'Initializing egocentric sensorimotor cortex...';
+    this.thoughtTextEl.textContent = 'Scanning tactical perimeter...';
 
-    thoughtBar.append(caret, this.thoughtTextEl);
+    thoughtBar.append(decisionTag, this.thoughtTextEl);
 
-    // Active Discovered Tactics Strip (pre-created once, zero per-tick rebuilds)
+    // Crisp Readable Tactic Badges
     const tacticsGrid = document.createElement('div');
     tacticsGrid.className = 'nl-tactics-grid';
 
@@ -404,15 +394,15 @@ export class NeuralOverlay {
       tacticsGrid.appendChild(pill);
     }
 
-    // Live Online Neuroevolution Footer Controls
+    // Live Evolution Controls Footer
     const evolveRow = document.createElement('div');
     evolveRow.className = 'nl-evolve-row';
 
     this.evolveBtnEl = document.createElement('button');
     this.evolveBtnEl.type = 'button';
     this.evolveBtnEl.className = 'nl-evolve-btn';
-    this.evolveBtnEl.textContent = 'EVOLVE +1 GEN';
-    this.evolveBtnEl.title = 'Run a fast live neuroevolution tournament mutating the active brain';
+    this.evolveBtnEl.textContent = 'Evolve +1 Gen';
+    this.evolveBtnEl.title = 'Run a live evolution step mutating the active model';
     this.bindClick(this.evolveBtnEl, () => this.callbacks.onEvolveGeneration());
 
     this.autoEvolveBtnEl = document.createElement('button');
@@ -422,12 +412,12 @@ export class NeuralOverlay {
     const autoLed = document.createElement('span');
     autoLed.className = 'nl-auto-led';
     this.autoEvolveTextEl = document.createElement('span');
-    this.autoEvolveTextEl.textContent = 'AUTO-EVOLVE';
+    this.autoEvolveTextEl.textContent = 'Auto';
     this.autoEvolveBtnEl.append(autoLed, this.autoEvolveTextEl);
     this.bindClick(this.autoEvolveBtnEl, () => {
       this.autoEvolveOn = !this.autoEvolveOn;
       this.autoEvolveBtnEl.classList.toggle('is-on', this.autoEvolveOn);
-      this.autoEvolveTextEl.textContent = this.autoEvolveOn ? 'AUTO: ON' : 'AUTO-EVOLVE';
+      this.autoEvolveTextEl.textContent = this.autoEvolveOn ? 'Auto On' : 'Auto';
       this.callbacks.onToggleAutoEvolve();
     });
 
@@ -447,13 +437,13 @@ export class NeuralOverlay {
     this.panelEl.append(header, body);
 
     // ------------------------------------------------------------------------
-    // 3. Build Collapsible EVOLUTION LAB & DISCOVERED TECHNIQUES Modal Drawer
+    // 3. Build Spacious, Ultra-Readable AI Training Lab Modal
     // ------------------------------------------------------------------------
     this.labModalEl = document.createElement('div');
     this.labModalEl.className = 'nl-lab-modal';
     this.labModalEl.setAttribute('role', 'dialog');
     this.labModalEl.setAttribute('aria-modal', 'true');
-    this.labModalEl.setAttribute('aria-label', 'Evolution Lab and Discovered Techniques');
+    this.labModalEl.setAttribute('aria-label', 'AI Training Lab');
     this.blockCanvasEvents(this.labModalEl);
 
     const onBackdropClick = (e: MouseEvent) => {
@@ -474,40 +464,46 @@ export class NeuralOverlay {
     const labTitleGroup = document.createElement('div');
     labTitleGroup.className = 'nl-lab-title-group';
 
-    const labKicker = document.createElement('span');
-    labKicker.className = 'nl-lab-kicker';
-    labKicker.textContent = 'PROJECT LAZARUS // NEUROEVOLUTION TELEMETRY ARCHIVE';
-
     const labTitle = document.createElement('h2');
     labTitle.className = 'nl-lab-title';
-    labTitle.textContent = 'EVOLUTION LAB & DISCOVERED TECHNIQUES';
+    labTitle.textContent = 'AI Training Lab';
 
-    labTitleGroup.append(labKicker, labTitle);
+    const labSubtitle = document.createElement('p');
+    labSubtitle.className = 'nl-lab-subtitle';
+    labSubtitle.textContent = 'GRU-128 Recurrent Policy • Checkpoints & Training Telemetry';
+
+    labTitleGroup.append(labTitle, labSubtitle);
 
     this.labCloseBtnEl = document.createElement('button');
     this.labCloseBtnEl.type = 'button';
     this.labCloseBtnEl.className = 'nl-lab-close';
-    this.labCloseBtnEl.textContent = 'CLOSE [ESC]';
+    this.labCloseBtnEl.textContent = 'Close [Esc]';
     this.bindClick(this.labCloseBtnEl, () => this.setLabOpen(false));
 
     labHeader.append(labTitleGroup, this.labCloseBtnEl);
 
-    // Lab KPI Strip
+    // 5 Clean KPI Cards
     const kpiRow = document.createElement('div');
     kpiRow.className = 'nl-lab-kpis';
-    const kpiGens = this.makeKpiBox('GENERATIONS', 'is-emerald');
-    const kpiPop = this.makeKpiBox('POPULATION', '');
-    const kpiEpisodes = this.makeKpiBox('EPISODES SIMULATED', '');
-    const kpiParams = this.makeKpiBox('NETWORK WEIGHTS', 'is-cobalt');
-    const kpiTactics = this.makeKpiBox('EMERGENT TACTICS', 'is-emerald');
+    const kpiGens = this.makeKpiBox('Generations');
+    const kpiEpisodes = this.makeKpiBox('Episodes');
+    const kpiParams = this.makeKpiBox('Parameters');
+    const kpiPeakRound = this.makeKpiBox('Peak Round');
+    const kpiPeakFitness = this.makeKpiBox('Peak Fitness');
     this.labKpiGensEl = kpiGens.valEl;
-    this.labKpiPopEl = kpiPop.valEl;
     this.labKpiEpisodesEl = kpiEpisodes.valEl;
     this.labKpiParamsEl = kpiParams.valEl;
-    this.labKpiTacticsEl = kpiTactics.valEl;
-    kpiRow.append(kpiGens.box, kpiPop.box, kpiEpisodes.box, kpiParams.box, kpiTactics.box);
+    this.labKpiPeakRoundEl = kpiPeakRound.valEl;
+    this.labKpiPeakFitnessEl = kpiPeakFitness.valEl;
+    kpiRow.append(
+      kpiGens.box,
+      kpiEpisodes.box,
+      kpiParams.box,
+      kpiPeakRound.box,
+      kpiPeakFitness.box
+    );
 
-    // Learning Curve Section
+    // Training Curve Section
     const chartSection = document.createElement('div');
     chartSection.className = 'nl-lab-section';
 
@@ -516,7 +512,7 @@ export class NeuralOverlay {
 
     const chartTitle = document.createElement('h3');
     chartTitle.className = 'nl-lab-sec-title';
-    chartTitle.textContent = 'NEUROEVOLUTION LEARNING CURVE';
+    chartTitle.textContent = 'Training Progress';
 
     const chartTabs = document.createElement('div');
     chartTabs.className = 'nl-chart-tabs';
@@ -524,13 +520,13 @@ export class NeuralOverlay {
     this.labTabFitnessEl = document.createElement('button');
     this.labTabFitnessEl.type = 'button';
     this.labTabFitnessEl.className = 'nl-chart-tab is-active';
-    this.labTabFitnessEl.textContent = 'FITNESS & ROUND';
+    this.labTabFitnessEl.textContent = 'Fitness';
     this.bindClick(this.labTabFitnessEl, () => this.setChartMode('fitness'));
 
     this.labTabCombatEl = document.createElement('button');
     this.labTabCombatEl.type = 'button';
     this.labTabCombatEl.className = 'nl-chart-tab';
-    this.labTabCombatEl.textContent = 'KILLS / HS / KITING';
+    this.labTabCombatEl.textContent = 'Round & Kills';
     this.bindClick(this.labTabCombatEl, () => this.setChartMode('combat'));
 
     chartTabs.append(this.labTabFitnessEl, this.labTabCombatEl);
@@ -564,16 +560,20 @@ export class NeuralOverlay {
     chartWrap.append(this.labChartCanvas, this.labTooltipEl);
     chartSection.append(chartHead, chartWrap);
 
-    // Milestone Brain Comparison Table Section
+    // Checkpoint Comparison Table Section
     const tableSection = document.createElement('div');
     tableSection.className = 'nl-lab-section';
 
     const tableHead = document.createElement('div');
     tableHead.className = 'nl-lab-sec-head';
+
     const tableTitle = document.createElement('h3');
     tableTitle.className = 'nl-lab-sec-title';
-    tableTitle.textContent = 'MILESTONE BRAIN CHECKPOINTS — EVOLUTION COMPARISON';
-    tableHead.appendChild(tableTitle);
+    tableTitle.textContent = 'Checkpoint Comparison';
+
+    this.labTableCountEl = document.createElement('span');
+    this.labTableCountEl.className = 'nl-sec-meta';
+    tableHead.append(tableTitle, this.labTableCountEl);
 
     const tableWrap = document.createElement('div');
     tableWrap.className = 'nl-table-wrap';
@@ -584,15 +584,15 @@ export class NeuralOverlay {
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
     const cols: Array<{ text: string; num?: boolean }> = [
-      { text: 'BRAIN / GENERATION' },
-      { text: 'ROUND', num: true },
-      { text: 'KILLS', num: true },
-      { text: 'HS %', num: true },
-      { text: 'KITING', num: true },
-      { text: 'DOORS', num: true },
-      { text: 'PERKS', num: true },
-      { text: 'FITNESS', num: true },
-      { text: 'DEPLOY', num: true },
+      { text: 'Checkpoint' },
+      { text: 'Round', num: true },
+      { text: 'Kills', num: true },
+      { text: 'Headshot', num: true },
+      { text: 'Kiting', num: true },
+      { text: 'Doors', num: true },
+      { text: 'Perks', num: true },
+      { text: 'Fitness', num: true },
+      { text: 'Status', num: true },
     ];
     for (const col of cols) {
       const th = document.createElement('th');
@@ -607,16 +607,20 @@ export class NeuralOverlay {
     tableWrap.appendChild(table);
     tableSection.append(tableHead, tableWrap);
 
-    // Discovered Techniques Timeline Section
+    // Discovered Tactics Cards Section
     const techSection = document.createElement('div');
     techSection.className = 'nl-lab-section';
 
     const techHead = document.createElement('div');
     techHead.className = 'nl-lab-sec-head';
+
     const techTitle = document.createElement('h3');
     techTitle.className = 'nl-lab-sec-title';
-    techTitle.textContent = 'DISCOVERED TECHNIQUES TIMELINE (EMERGENT FROM WEIGHTS)';
-    techHead.appendChild(techTitle);
+    techTitle.textContent = 'Discovered Tactics';
+
+    this.labTacticsCountEl = document.createElement('span');
+    this.labTacticsCountEl.className = 'nl-sec-meta';
+    techHead.append(techTitle, this.labTacticsCountEl);
 
     this.labTacticsGridEl = document.createElement('div');
     this.labTacticsGridEl.className = 'nl-timeline-grid';
@@ -694,7 +698,7 @@ export class NeuralOverlay {
   public toggleCollapsed(): void {
     this.collapsed = !this.collapsed;
     this.panelEl.classList.toggle('is-collapsed', this.collapsed);
-    this.collapseBtnEl.textContent = this.collapsed ? '▸ [N]' : '▾ [N]';
+    this.collapseBtnEl.textContent = this.collapsed ? 'Show [N]' : 'Hide [N]';
     if (!this.collapsed && this.visible) {
       this.syncNetCanvasResolution();
       this.renderNetworkCanvas(this.lastTelemetry, this.lastWeights);
@@ -713,7 +717,6 @@ export class NeuralOverlay {
       this.rebuildLabViews();
       this.syncActiveBrainHighlights();
       this.syncLabLiveTactics();
-      // Draw chart immediately and again after layout settles
       this.renderLabChart();
       requestAnimationFrame(() => {
         if (this.labOpen) {
@@ -729,11 +732,9 @@ export class NeuralOverlay {
   public updateBundle(bundle: TrainedBrainBundle): void {
     this.bundle = bundle;
 
-    // Update badge & counters
     this.labCountEl.textContent = String(bundle.discoveredTactics.length);
     this.refreshMetaCounters();
 
-    // Update discovered states on the 10 main HUD tactic pills
     const discoveredSet = new Set<DiscoveredTacticId>();
     for (const rec of bundle.discoveredTactics) {
       discoveredSet.add(rec.id);
@@ -745,10 +746,8 @@ export class NeuralOverlay {
       }
     }
 
-    // Rebuild brain selector pills & optional overflow dropdown
     this.rebuildBrainSelector();
 
-    // Refresh Evolution Lab if currently visible
     if (this.labOpen) {
       this.rebuildLabViews();
       this.syncActiveBrainHighlights();
@@ -777,18 +776,18 @@ export class NeuralOverlay {
       this.panelEl.classList.toggle('is-evolving', telemetry.isLiveEvolving);
 
       if (telemetry.isLiveEvolving) {
-        this.statusTextEl.textContent = 'LIVE NEUROEVOLUTION TOURNAMENT...';
+        this.statusPillEl.textContent = 'Evolving';
       } else if (telemetry.enabled) {
-        this.statusTextEl.textContent = 'AI PILOT ACTIVE';
+        this.statusPillEl.textContent = 'Active';
       } else {
-        this.statusTextEl.textContent = 'HUMAN CONTROL — [TAB] HAND TO AI';
+        this.statusPillEl.textContent = 'Human Control';
       }
 
       this.pilotBtnEl.classList.toggle('is-hand-to-ai', !telemetry.enabled);
-      this.pilotBtnTextEl.textContent = telemetry.enabled ? 'TAKE OVER' : 'AI PILOT';
+      this.pilotBtnTextEl.textContent = telemetry.enabled ? 'Take Over' : 'Enable AI';
 
       this.evolveBtnEl.classList.toggle('is-busy', telemetry.isLiveEvolving);
-      this.evolveBtnEl.textContent = telemetry.isLiveEvolving ? 'EVOLVING...' : 'EVOLVE +1 GEN';
+      this.evolveBtnEl.textContent = telemetry.isLiveEvolving ? 'Evolving...' : 'Evolve +1 Gen';
     }
 
     // 2. Speed pills (dirty-checked)
@@ -815,15 +814,15 @@ export class NeuralOverlay {
       this.refreshMetaCounters();
     }
 
-    // 5. Thought ticker (dirty-checked)
-    const thought = telemetry.thoughtSummary || 'Scanning sector telemetry...';
+    // 5. Current decision ticker (dirty-checked)
+    const thought = telemetry.thoughtSummary || 'Scanning tactical perimeter...';
     if (this.cachedThought !== thought) {
       this.cachedThought = thought;
       this.thoughtTextEl.textContent = thought;
       this.thoughtTextEl.title = thought;
     }
 
-    // 6. Active tactics bitmask with brief hold smoothing (zero DOM writes unless changed)
+    // 6. Active tactics bitmask with brief hold smoothing
     for (let i = 0; i < telemetry.activeTactics.length; i++) {
       const tid = telemetry.activeTactics[i];
       for (let j = 0; j < TACTIC_CATALOG.length; j++) {
@@ -925,19 +924,16 @@ export class NeuralOverlay {
     return item;
   }
 
-  private makeKpiBox(
-    label: string,
-    accentClass: string
-  ): { box: HTMLDivElement; valEl: HTMLSpanElement } {
+  private makeKpiBox(label: string): { box: HTMLDivElement; valEl: HTMLSpanElement } {
     const box = document.createElement('div');
-    box.className = accentClass ? `nl-kpi-box ${accentClass}` : 'nl-kpi-box';
-    const lbl = document.createElement('span');
-    lbl.className = 'nl-kpi-label';
-    lbl.textContent = label;
+    box.className = 'nl-kpi-box';
     const valEl = document.createElement('span');
     valEl.className = 'nl-kpi-val';
     valEl.textContent = '—';
-    box.append(lbl, valEl);
+    const lbl = document.createElement('span');
+    lbl.className = 'nl-kpi-label';
+    lbl.textContent = label;
+    box.append(valEl, lbl);
     return { box, valEl };
   }
 
@@ -947,7 +943,7 @@ export class NeuralOverlay {
     const paramCount = this.cachedParamCount > 0 ? this.cachedParamCount : this.bundle.paramCount;
 
     this.genCounterEl.textContent = '';
-    this.genCounterEl.appendChild(document.createTextNode(`GEN ${totalGens}`));
+    this.genCounterEl.appendChild(document.createTextNode(`Gen ${totalGens}`));
     if (liveCount > 0) {
       const plus = document.createElement('span');
       plus.className = 'nl-live-plus';
@@ -955,7 +951,7 @@ export class NeuralOverlay {
       this.genCounterEl.appendChild(plus);
     }
 
-    this.paramCounterEl.textContent = `${paramCount.toLocaleString()} f32`;
+    this.paramCounterEl.textContent = `${paramCount.toLocaleString()} params`;
   }
 
   private rebuildBrainSelector(): void {
@@ -967,7 +963,6 @@ export class NeuralOverlay {
     const useDropdown = milestones.length > 5;
     this.brainSelectEl.classList.toggle('is-visible', useDropdown);
 
-    // Pick pills to show directly: if <= 5 show all; else show first 4 + latest live brain
     const pillItems: NeuralNetJSON[] = useDropdown
       ? [...milestones.slice(0, 4), milestones[milestones.length - 1]]
       : milestones;
@@ -982,7 +977,7 @@ export class NeuralOverlay {
         brain.name.toLowerCase().includes('live');
       btn.className = 'nl-brain-pill' + (isLive ? ' is-live' : '');
       btn.textContent = formatShortBrainLabel(brain, compact);
-      btn.title = `${brain.name} • Round ${brain.metrics.roundReached} • ${brain.metrics.kills} Kills • Fitness ${Math.round(brain.fitness)}`;
+      btn.title = `${brain.name} • Round ${brain.metrics.roundReached} • ${brain.metrics.kills} Kills • Fitness ${Math.round(brain.fitness).toLocaleString()}`;
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -996,7 +991,7 @@ export class NeuralOverlay {
       for (const brain of milestones) {
         const opt = document.createElement('option');
         opt.value = brain.id;
-        opt.textContent = `G${brain.generation} · ${brain.name}`;
+        opt.textContent = `Gen ${brain.generation} · ${brain.name}`;
         this.brainSelectEl.appendChild(opt);
       }
     }
@@ -1015,7 +1010,7 @@ export class NeuralOverlay {
     for (const [id, btn] of this.labLoadBtnMap.entries()) {
       const active = id === activeId;
       btn.classList.toggle('is-active-brain', active);
-      btn.textContent = active ? 'ACTIVE' : 'LOAD BRAIN';
+      btn.textContent = active ? 'Active' : 'Load';
     }
     for (const [id, row] of this.labRowMap.entries()) {
       row.classList.toggle('is-loaded', id === activeId);
@@ -1034,13 +1029,13 @@ export class NeuralOverlay {
   }
 
   // ==========================================================================
-  // Live Neural Network Canvas Visualizer (60fps-safe, ~25Hz redraw, zero-GC)
+  // Sharper High-DPI Live Neural Network Canvas Visualizer (380x210 logical px)
   // ==========================================================================
 
   private syncNetCanvasResolution(): void {
     const rect = this.netCanvas.getBoundingClientRect();
-    const w = Math.max(280, Math.round(rect.width || 344));
-    const h = Math.max(160, Math.round(rect.height || 196));
+    const w = Math.max(320, Math.round(rect.width || 380));
+    const h = Math.max(180, Math.round(rect.height || 210));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     if (w !== this.netLogicalW || h !== this.netLogicalH || dpr !== this.netDpr) {
@@ -1061,19 +1056,19 @@ export class NeuralOverlay {
     this.layoutCachedW = w;
     this.layoutCachedH = h;
 
-    const topPad = 17;
-    const botPad = 13;
-    const usableH = Math.max(80, h - topPad - botPad);
+    const topPad = 24;
+    const botPad = 14;
+    const usableH = Math.max(100, h - topPad - botPad);
 
-    const xIn = 28;
-    const xEnc = Math.round(w * 0.25);
-    const xGru = Math.round(w * 0.42);
-    const xHead = Math.round(w * 0.575);
+    const xIn = Math.max(46, Math.round(w * 0.122));
+    const xEnc = Math.round(w * 0.3);
+    const xGru = Math.round(w * 0.465);
+    const xHead = Math.round(w * 0.595);
     const xOut = Math.round(w * 0.71);
 
-    // Col 0: 32 pooled sensory nodes arranged across 5 banks (VIT:6, Z1-3:12, HRD:4, LDR:6, OBJ:4)
+    // Col 0: 32 pooled sensory nodes across 5 clear banks
     const bankSizes = [6, 12, 4, 6, 4];
-    const bankGap = 3.5;
+    const bankGap = 4;
     const netSensH = usableH - bankGap * (bankSizes.length - 1);
     let cursorY = topPad;
     let nodeIdx = 0;
@@ -1106,7 +1101,7 @@ export class NeuralOverlay {
       this.posHeadY[i] = topPad + ((i + 0.5) / VIS_HEAD_COUNT) * usableH;
     }
 
-    // Col 4: 12 Output nodes (generous spacing for live motor bars on right)
+    // Col 4: 12 Output nodes
     for (let i = 0; i < NN_OUTPUT_SIZE; i++) {
       this.posOutX[i] = xOut;
       this.posOutY[i] = topPad + ((i + 0.5) / NN_OUTPUT_SIZE) * usableH;
@@ -1151,87 +1146,85 @@ export class NeuralOverlay {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. Matte obsidian tactical background + faint oscilloscope grid
-    ctx.fillStyle = '#07090c';
+    // 1. Clean dark slate canvas + soft subtle grid
+    ctx.fillStyle = '#090c10';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.strokeStyle = 'rgba(231, 223, 211, 0.04)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let gx = 28; gx < w; gx += 32) {
-      ctx.moveTo(gx + 0.5, 14);
+    for (let gx = 40; gx < w; gx += 38) {
+      ctx.moveTo(gx + 0.5, 22);
       ctx.lineTo(gx + 0.5, h);
     }
-    for (let gy = 24; gy < h; gy += 28) {
+    for (let gy = 30; gy < h; gy += 30) {
       ctx.moveTo(0, gy + 0.5);
       ctx.lineTo(w, gy + 0.5);
     }
     ctx.stroke();
 
-    // 2. Column Headers & Left Sensor Bank Stencils
-    ctx.font = '700 8px "JetBrains Mono", Consolas, monospace';
+    // 2. Crisp 11.5px Layer Column Headers
+    ctx.font = '600 11.5px "Inter", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = 'rgba(168, 159, 145, 0.68)';
-    ctx.fillText('SENS', this.posInX[0], 4);
-    ctx.fillText('ENC', this.posEncX[0], 4);
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
-    ctx.fillText('GRU', this.posGruX[0], 4);
-    ctx.fillStyle = 'rgba(168, 159, 145, 0.68)';
-    ctx.fillText('HEAD', this.posHeadX[0], 4);
-    ctx.fillText('MOTOR', this.posOutX[0] + 34, 4);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('Sensors', this.posInX[0], 5);
+    ctx.fillText('Encoder', this.posEncX[0], 5);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('GRU', this.posGruX[0], 5);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('Head', this.posHeadX[0], 5);
+    ctx.fillText('Actions', Math.min(w - 28, this.posOutX[0] + 44), 5);
 
-    // Sensor bank micro-labels on far left
-    ctx.font = '700 6.5px "JetBrains Mono", Consolas, monospace';
+    // Sensor bank labels on far left (11.5px IBM Plex Mono for clear scanning)
+    ctx.font = '600 11.5px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const bankRanges: ReadonlyArray<[string, number, number]> = [
       ['VIT', 0, 5],
-      ['Z1-3', 6, 17],
+      ['ZOM', 6, 17],
       ['HRD', 18, 21],
       ['LDR', 22, 27],
       ['OBJ', 28, 31],
     ];
-    ctx.fillStyle = 'rgba(168, 159, 145, 0.58)';
+    ctx.fillStyle = '#94a3b8';
     for (let b = 0; b < bankRanges.length; b++) {
       const [label, sIdx, eIdx] = bankRanges[b];
       const midY = (this.posInY[sIdx] + this.posInY[eIdx]) * 0.5;
-      ctx.fillText(label, 3, midY);
+      ctx.fillText(label, 6, midY);
     }
 
-    // 3. Highlight Box around GRU Recurrent Memory Column + Self-Recurrent Feedback Arc
+    // 3. Clean highlight container around GRU Recurrent Memory Column + Self-Loop
     const gruTopY = this.posGruY[0] - 5;
     const gruBotY = this.posGruY[VIS_GRU_COUNT - 1] + 5;
     const xGru = this.posGruX[0];
 
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.065)';
-    ctx.fillRect(xGru - 7, gruTopY, 14, gruBotY - gruTopY);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+    ctx.fillRect(xGru - 8, gruTopY, 16, gruBotY - gruTopY);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(xGru - 7.5, gruTopY + 0.5, 15, gruBotY - gruTopY - 1);
+    ctx.strokeRect(xGru - 8.5, gruTopY + 0.5, 17, gruBotY - gruTopY - 1);
 
-    // GRU self-recurrent temporal feedback loop along bottom rail
     const arcY = gruBotY + 1;
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.46)';
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 1.2;
     ctx.setLineDash([3, 2]);
     ctx.beginPath();
-    ctx.moveTo(xGru + 6, arcY);
-    ctx.quadraticCurveTo(xGru, h - 1, xGru - 6, arcY);
+    ctx.moveTo(xGru + 7, arcY);
+    ctx.quadraticCurveTo(xGru, h - 1, xGru - 7, arcY);
     ctx.stroke();
     ctx.restore();
 
-    // Animated traveling cobalt pulse along GRU recurrent loop when live
     const act: NeuralActivations | null = telemetry?.activations ?? null;
     if (act && telemetry?.enabled) {
       const t = this.pulsePhase;
       const omt = 1 - t;
-      const px = omt * omt * (xGru + 6) + 2 * omt * t * xGru + t * t * (xGru - 6);
+      const px = omt * omt * (xGru + 7) + 2 * omt * t * xGru + t * t * (xGru - 7);
       const py = omt * omt * arcY + 2 * omt * t * (h - 1) + t * t * arcY;
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath();
-      ctx.arc(px, py, 2.0, 0, Math.PI * 2);
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -1318,7 +1311,7 @@ export class NeuralOverlay {
       this.posInY,
       VIS_IN_COUNT,
       act ? this.visInBuf : null,
-      1.85,
+      2.0,
       -1,
       -1
     );
@@ -1328,7 +1321,7 @@ export class NeuralOverlay {
       this.posEncY,
       VIS_ENC_COUNT,
       act ? this.visEncBuf : null,
-      2.0,
+      2.15,
       -1,
       -1
     );
@@ -1338,7 +1331,7 @@ export class NeuralOverlay {
       this.posGruY,
       VIS_GRU_COUNT,
       act ? this.visGruBuf : null,
-      2.2,
+      2.3,
       0,
       VIS_GRU_COUNT
     );
@@ -1348,23 +1341,27 @@ export class NeuralOverlay {
       this.posHeadY,
       VIS_HEAD_COUNT,
       act ? this.visHeadBuf : null,
-      2.2,
+      2.3,
       -1,
       -1
     );
     this.drawOutputNeuronsAndBars(ctx, act?.outputs ?? null, telemetry?.control ?? null, w);
 
-    // 6. Subtle standby watermark when no activations yet
+    // 6. Standby message when awaiting telemetry
     if (!act) {
-      ctx.fillStyle = 'rgba(10, 12, 16, 0.72)';
-      ctx.fillRect(w * 0.16, h * 0.42, w * 0.52, 22);
-      ctx.strokeStyle = 'rgba(217, 164, 65, 0.35)';
-      ctx.strokeRect(w * 0.16 + 0.5, h * 0.42 + 0.5, w * 0.52 - 1, 21);
-      ctx.fillStyle = '#d9a441';
-      ctx.font = '700 8.5px "JetBrains Mono", Consolas, monospace';
+      const boxW = Math.min(220, w * 0.62);
+      const boxH = 28;
+      const bx = (w - boxW) * 0.5;
+      const by = (h - boxH) * 0.5;
+      ctx.fillStyle = 'rgba(14, 17, 22, 0.88)';
+      ctx.fillRect(bx, by, boxW, boxH);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '500 12px "Inter", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('AWAITING LIVE TELEMETRY', w * 0.42, h * 0.42 + 11);
+      ctx.fillText('Awaiting live telemetry', w * 0.5, by + boxH * 0.5);
     }
 
     ctx.restore();
@@ -1450,9 +1447,9 @@ export class NeuralOverlay {
 
     const invMax = 1 / maxAbs;
     const tiers: ReadonlyArray<{ lo: number; hi: number; lw: number; alpha: number }> = [
-      { lo: 0, hi: 0.42, lw: 0.65, alpha: 0.22 },
-      { lo: 0.42, hi: 0.74, lw: 0.95, alpha: 0.48 },
-      { lo: 0.74, hi: 1.01, lw: 1.35, alpha: 0.84 },
+      { lo: 0, hi: 0.42, lw: 0.7, alpha: 0.24 },
+      { lo: 0.42, hi: 0.74, lw: 1.0, alpha: 0.52 },
+      { lo: 0.74, hi: 1.01, lw: 1.4, alpha: 0.86 },
     ];
 
     for (let t = 0; t < tiers.length; t++) {
@@ -1512,7 +1509,6 @@ export class NeuralOverlay {
       const v = values && i < values.length ? clamp(values[i], -1, 1) : 0;
       const absV = Math.abs(v);
 
-      // Soft outer halo ring on strongly firing nodes (fast, no shadowBlur)
       if (absV > 0.52) {
         ctx.fillStyle = isMem
           ? `rgba(56, 189, 248, ${(absV * 0.28).toFixed(2)})`
@@ -1520,22 +1516,21 @@ export class NeuralOverlay {
             ? `rgba(34, 197, 94, ${(absV * 0.26).toFixed(2)})`
             : `rgba(239, 68, 68, ${(absV * 0.26).toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(x, y, radius + 2.1, 0, Math.PI * 2);
+        ctx.arc(x, y, radius + 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Neuron core
       if (absV < 0.08) {
-        ctx.fillStyle = isMem ? '#132838' : '#1b1f27';
+        ctx.fillStyle = isMem ? '#142a3a' : '#1e2430';
       } else if (isMem) {
         ctx.fillStyle =
           v >= 0
-            ? `rgba(56, 189, 248, ${(0.32 + absV * 0.68).toFixed(2)})`
-            : `rgba(239, 68, 68, ${(0.3 + absV * 0.68).toFixed(2)})`;
+            ? `rgba(56, 189, 248, ${(0.34 + absV * 0.66).toFixed(2)})`
+            : `rgba(239, 68, 68, ${(0.32 + absV * 0.66).toFixed(2)})`;
       } else if (v >= 0) {
-        ctx.fillStyle = `rgba(34, 197, 94, ${(0.28 + absV * 0.72).toFixed(2)})`;
+        ctx.fillStyle = `rgba(34, 197, 94, ${(0.3 + absV * 0.7).toFixed(2)})`;
       } else {
-        ctx.fillStyle = `rgba(239, 68, 68, ${(0.28 + absV * 0.72).toFixed(2)})`;
+        ctx.fillStyle = `rgba(239, 68, 68, ${(0.3 + absV * 0.7).toFixed(2)})`;
       }
 
       ctx.beginPath();
@@ -1544,8 +1539,8 @@ export class NeuralOverlay {
 
       ctx.strokeStyle = isMem
         ? 'rgba(125, 211, 252, 0.55)'
-        : 'rgba(231, 223, 211, 0.22)';
-      ctx.lineWidth = 0.65;
+        : 'rgba(255, 255, 255, 0.2)';
+      ctx.lineWidth = 0.7;
       ctx.stroke();
     }
   }
@@ -1557,11 +1552,11 @@ export class NeuralOverlay {
     canvasW: number
   ): void {
     const labelX = this.posOutX[0] + 7;
-    const barX = labelX + 27;
-    const barW = Math.max(36, canvasW - barX - 6);
-    const barH = 5;
+    const barX = labelX + 36;
+    const barW = Math.max(40, canvasW - barX - 8);
+    const barH = 6;
 
-    ctx.font = '700 8px "JetBrains Mono", Consolas, monospace';
+    ctx.font = '600 11.5px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -1573,9 +1568,11 @@ export class NeuralOverlay {
 
       const isActive = this.isOutputMotorActive(i, rawVal, control);
 
-      // Output neuron circle
       if (isActive) {
-        ctx.fillStyle = meta.bipolar && rawVal < 0 ? 'rgba(217, 164, 65, 0.32)' : 'rgba(56, 189, 248, 0.25)';
+        ctx.fillStyle =
+          meta.bipolar && rawVal < 0
+            ? 'rgba(245, 158, 11, 0.32)'
+            : 'rgba(56, 189, 248, 0.25)';
         ctx.beginPath();
         ctx.arc(ox, oy, 5.2, 0, Math.PI * 2);
         ctx.fill();
@@ -1585,22 +1582,20 @@ export class NeuralOverlay {
         ? meta.bipolar && rawVal < 0
           ? meta.negColor
           : meta.activeColor
-        : '#1d222b';
+        : '#1e2430';
       ctx.beginPath();
-      ctx.arc(ox, oy, 3.0, 0, Math.PI * 2);
+      ctx.arc(ox, oy, 3.1, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = isActive ? 'rgba(255, 255, 255, 0.72)' : 'rgba(231, 223, 211, 0.25)';
-      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = isActive ? 'rgba(255, 255, 255, 0.78)' : 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 0.8;
       ctx.stroke();
 
-      // Motor short label (FWD, STR, YAW, PIT, SPR, FIRE, ADS, RLD, KNF, USE, GRN, SWP)
-      ctx.fillStyle = isActive ? '#f4ede2' : 'rgba(168, 159, 145, 0.65)';
+      ctx.fillStyle = isActive ? '#f3f4f6' : '#94a3b8';
       ctx.fillText(meta.short, labelX, oy + 0.5);
 
-      // Bar background track
       const by = Math.round(oy - barH * 0.5);
-      ctx.fillStyle = 'rgba(231, 223, 211, 0.08)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
       ctx.fillRect(barX, by, barW, barH);
 
       if (meta.bipolar) {
@@ -1615,14 +1610,13 @@ export class NeuralOverlay {
             ctx.fillRect(midX - fillW, by, fillW, barH);
           }
         }
-        // Center zero tick
-        ctx.fillStyle = 'rgba(231, 223, 211, 0.35)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
         ctx.fillRect(midX - 0.5, by - 1, 1, barH + 2);
       } else {
         const v = clamp(rawVal, 0, 1);
         const fillW = v * barW;
         if (fillW > 0.5) {
-          ctx.fillStyle = isActive ? meta.activeColor : 'rgba(168, 159, 145, 0.45)';
+          ctx.fillStyle = isActive ? meta.activeColor : 'rgba(148, 163, 184, 0.45)';
           ctx.fillRect(barX, by, fillW, barH);
         }
       }
@@ -1666,7 +1660,7 @@ export class NeuralOverlay {
   }
 
   // ==========================================================================
-  // Evolution Lab Modal Views (KPIs, Canvas2D Chart, Comparison Table, Timeline)
+  // AI Training Lab Modal Views (5 KPIs, 290px Chart, Table, 2-Col Tactics)
   // ==========================================================================
 
   private setChartMode(mode: ChartMode): void {
@@ -1680,31 +1674,44 @@ export class NeuralOverlay {
   private rebuildLabViews(): void {
     const b = this.bundle;
 
-    // 1. KPI Summary Strip
-    this.labKpiGensEl.textContent = String(b.totalGenerations);
-    this.labKpiPopEl.textContent = String(b.populationSize);
-    this.labKpiEpisodesEl.textContent = b.totalEpisodesSimulated.toLocaleString();
-    this.labKpiParamsEl.textContent = `${b.paramCount.toLocaleString()} f32`;
-    this.labKpiTacticsEl.textContent = `${b.discoveredTactics.length} / ${TACTIC_CATALOG.length}`;
+    // Compute Peak Round & Peak Fitness across history and milestones
+    let peakRound = 1;
+    let peakFitness = 0;
+    for (const h of b.history) {
+      if (h.bestRound > peakRound) peakRound = h.bestRound;
+      if (h.bestFitness > peakFitness) peakFitness = h.bestFitness;
+    }
+    for (const ms of b.milestones) {
+      if (ms.metrics.roundReached > peakRound) peakRound = ms.metrics.roundReached;
+      if (ms.fitness > peakFitness) peakFitness = ms.fitness;
+    }
 
-    // 2. Milestone Brain Comparison Table
+    // 1. 5 Clean KPI Cards
+    this.labKpiGensEl.textContent = b.totalGenerations.toLocaleString();
+    this.labKpiEpisodesEl.textContent = b.totalEpisodesSimulated.toLocaleString();
+    this.labKpiParamsEl.textContent = b.paramCount.toLocaleString();
+    this.labKpiPeakRoundEl.textContent = `R${peakRound}`;
+    this.labKpiPeakFitnessEl.textContent = Math.round(peakFitness).toLocaleString();
+
+    // 2. Spacious Checkpoint Comparison Table
+    this.labTableCountEl.textContent = `${b.milestones.length} saved checkpoints`;
     this.labTableBodyEl.textContent = '';
     this.labLoadBtnMap.clear();
     this.labRowMap.clear();
 
-    let bestFitness = -Infinity;
+    let bestMilestoneFitness = -Infinity;
     for (const m of b.milestones) {
-      if (m.fitness > bestFitness) bestFitness = m.fitness;
+      if (m.fitness > bestMilestoneFitness) bestMilestoneFitness = m.fitness;
     }
 
     for (const brain of b.milestones) {
       const m = brain.metrics;
       const tr = document.createElement('tr');
-      if (brain.fitness >= bestFitness && b.milestones.length > 1) {
+      if (brain.fitness >= bestMilestoneFitness && b.milestones.length > 1) {
         tr.classList.add('is-best');
       }
 
-      // Col 1: Brain / Generation + Summary
+      // Col 1: Checkpoint Name & Summary
       const tdName = document.createElement('td');
       const cellWrap = document.createElement('div');
       cellWrap.className = 'nl-brain-cell';
@@ -1713,7 +1720,7 @@ export class NeuralOverlay {
       topRow.className = 'nl-brain-cell-top';
       const genTag = document.createElement('span');
       genTag.className = 'nl-gen-tag';
-      genTag.textContent = `G${brain.generation}`;
+      genTag.textContent = `Gen ${brain.generation}`;
       const nameSpan = document.createElement('span');
       nameSpan.className = 'nl-brain-cell-name';
       nameSpan.textContent = brain.name;
@@ -1726,14 +1733,12 @@ export class NeuralOverlay {
       cellWrap.append(topRow, sumSpan);
       tdName.appendChild(cellWrap);
 
-      // Col 2: Round
+      // Col 2..7: Tabular Metrics
       const tdRound = this.makeNumCell(`R${m.roundReached}`);
-      // Col 3: Kills
-      const tdKills = this.makeNumCell(String(m.kills));
-      // Col 4: Headshot %
+      const tdKills = this.makeNumCell(m.kills.toLocaleString());
       const tdHs = this.makeNumCell(`${Math.round(clamp(m.headshotRate, 0, 1) * 100)}%`);
 
-      // Col 5: Kiting Score with mini bar
+      // Kiting with clean bar
       const tdKite = document.createElement('td');
       tdKite.className = 'is-num';
       const kiteWrap = document.createElement('div');
@@ -1750,11 +1755,9 @@ export class NeuralOverlay {
       kiteWrap.append(kiteText, miniBar);
       tdKite.appendChild(kiteWrap);
 
-      // Col 6: Doors
       const tdDoors = this.makeNumCell(String(m.doorsOpened));
-      // Col 7: Perks (+ PWR cue)
       const tdPerks = this.makeNumCell(
-        m.powerActivated ? `${m.perksBought} ⚡` : String(m.perksBought)
+        m.powerActivated ? `${m.perksBought} + Pwr` : String(m.perksBought)
       );
 
       // Col 8: Fitness
@@ -1762,13 +1765,13 @@ export class NeuralOverlay {
       tdFit.className = 'is-num nl-fit-val';
       tdFit.textContent = Math.round(brain.fitness).toLocaleString();
 
-      // Col 9: Load Brain Action
+      // Col 9: Load / Active Pill Button
       const tdAct = document.createElement('td');
       tdAct.className = 'is-num';
       const loadBtn = document.createElement('button');
       loadBtn.type = 'button';
       loadBtn.className = 'nl-load-btn';
-      loadBtn.textContent = 'LOAD BRAIN';
+      loadBtn.textContent = 'Load';
       loadBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1782,7 +1785,8 @@ export class NeuralOverlay {
       this.labTableBodyEl.appendChild(tr);
     }
 
-    // 3. Discovered Techniques Timeline Cards
+    // 3. Spacious 2-Column Discovered Tactics Cards
+    this.labTacticsCountEl.textContent = `${b.discoveredTactics.length} of ${TACTIC_CATALOG.length} discovered`;
     this.labTacticsGridEl.textContent = '';
     this.labTechCardEls.clear();
 
@@ -1794,7 +1798,7 @@ export class NeuralOverlay {
       const empty = document.createElement('div');
       empty.className = 'nl-empty-state';
       empty.textContent =
-        'No emergent tactics crystallized yet — run neuroevolution to discover survival behaviors.';
+        'No emergent tactics recorded yet. Run evolution to discover survival behaviors.';
       this.labTacticsGridEl.appendChild(empty);
     } else {
       for (const rec of sortedTactics) {
@@ -1807,15 +1811,15 @@ export class NeuralOverlay {
         const left = document.createElement('div');
         left.className = 'nl-tech-left';
 
-        const genBadge = document.createElement('span');
-        genBadge.className = 'nl-tech-gen';
-        genBadge.textContent = `GEN ${rec.discoveredAtGen}`;
-
-        const nameEl = document.createElement('span');
+        const nameEl = document.createElement('h4');
         nameEl.className = 'nl-tech-name';
         nameEl.textContent = rec.name;
 
-        left.append(genBadge, nameEl);
+        const genBadge = document.createElement('span');
+        genBadge.className = 'nl-tech-gen';
+        genBadge.textContent = `Gen ${rec.discoveredAtGen}`;
+
+        left.append(nameEl, genBadge);
 
         const metricEl = document.createElement('span');
         metricEl.className = 'nl-tech-metric';
@@ -1829,7 +1833,7 @@ export class NeuralOverlay {
 
         const liveTag = document.createElement('span');
         liveTag.className = 'nl-tech-live-tag';
-        liveTag.textContent = '● EXECUTING LIVE NOW';
+        liveTag.textContent = '● Active Now';
 
         card.append(head, descEl, liveTag);
         this.labTechCardEls.set(rec.id, card);
@@ -1846,7 +1850,7 @@ export class NeuralOverlay {
   }
 
   // ==========================================================================
-  // Evolution Lab Canvas2D Learning Curve Chart
+  // Sharper 290px Canvas2D Training Curve Chart
   // ==========================================================================
 
   private handleChartHover(e: MouseEvent): void {
@@ -1855,8 +1859,8 @@ export class NeuralOverlay {
 
     const rect = this.labChartCanvas.getBoundingClientRect();
     const relX = e.clientX - rect.left;
-    const padL = 52;
-    const padR = 46;
+    const padL = 70;
+    const padR = 58;
     const plotW = Math.max(10, rect.width - padL - padR);
     const norm = clamp((relX - padL) / plotW, 0, 1);
     const idx =
@@ -1877,28 +1881,39 @@ export class NeuralOverlay {
       (t) => t.discoveredAtGen === entry.generation
     );
 
-    const lines: string[] = [
-      `GEN ${entry.generation} // BEST FIT: ${Math.round(entry.bestFitness).toLocaleString()}`,
-      `AVG FIT: ${Math.round(entry.avgFitness).toLocaleString()} · ROUND: R${entry.bestRound}`,
-      `KILLS: ${entry.bestKills} (AVG ${entry.avgKills.toFixed(1)}) · HS: ${Math.round(entry.bestHeadshotRate * 100)}%`,
-      `KITING: ${Math.round(entry.bestKitingScore * 100)}% · DOORS: ${entry.bestDoorsOpened} · PERKS: ${entry.bestPerksBought}`,
+    const head = document.createElement('div');
+    head.className = 'nl-tt-head';
+    head.textContent = `Generation ${entry.generation}`;
+    this.labTooltipEl.appendChild(head);
+
+    const rows: Array<[string, string]> = [
+      ['Best Fitness', Math.round(entry.bestFitness).toLocaleString()],
+      ['Avg Fitness', Math.round(entry.avgFitness).toLocaleString()],
+      ['Best Round', `Round ${entry.bestRound}`],
+      ['Best Kills', `${entry.bestKills} (avg ${entry.avgKills.toFixed(1)})`],
+      ['Headshot Rate', `${Math.round(entry.bestHeadshotRate * 100)}%`],
+      ['Kiting Score', `${Math.round(entry.bestKitingScore * 100)}%`],
+      ['Doors & Perks', `${entry.bestDoorsOpened} doors · ${entry.bestPerksBought} perks`],
     ];
 
-    if (discoveredHere.length > 0) {
-      lines.push(`★ DISCOVERED: ${discoveredHere.map((d) => d.name).join(', ')}`);
+    for (const [k, v] of rows) {
+      const row = document.createElement('div');
+      row.className = 'nl-tt-row';
+      const kSpan = document.createElement('span');
+      kSpan.className = 'nl-tt-key';
+      kSpan.textContent = k;
+      const vSpan = document.createElement('span');
+      vSpan.className = 'nl-tt-val';
+      vSpan.textContent = v;
+      row.append(kSpan, vSpan);
+      this.labTooltipEl.appendChild(row);
     }
 
-    for (let i = 0; i < lines.length; i++) {
-      const div = document.createElement('div');
-      div.textContent = lines[i];
-      if (i === 0) {
-        div.style.color = '#38bdf8';
-        div.style.fontWeight = '800';
-      } else if (i === 4) {
-        div.style.color = '#4ade80';
-        div.style.fontWeight = '700';
-      }
-      this.labTooltipEl.appendChild(div);
+    if (discoveredHere.length > 0) {
+      const disc = document.createElement('div');
+      disc.className = 'nl-tt-disc';
+      disc.textContent = `Unlocked: ${discoveredHere.map((d) => d.name).join(', ')}`;
+      this.labTooltipEl.appendChild(disc);
     }
 
     this.labTooltipEl.classList.add('is-visible');
@@ -1909,8 +1924,8 @@ export class NeuralOverlay {
     if (!ctx) return;
 
     const rect = this.labChartCanvas.getBoundingClientRect();
-    const w = Math.max(320, Math.round(rect.width || 760));
-    const h = Math.max(180, Math.round(rect.height || 215));
+    const w = Math.max(360, Math.round(rect.width || 920));
+    const h = Math.max(240, Math.round(rect.height || 290));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     this.labChartCanvas.width = Math.round(w * dpr);
@@ -1919,24 +1934,24 @@ export class NeuralOverlay {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Background
-    ctx.fillStyle = '#07080b';
+    // Clean dark chart canvas
+    ctx.fillStyle = '#0a0d12';
     ctx.fillRect(0, 0, w, h);
 
     const history = this.bundle.history;
-    const padL = 52;
-    const padR = 46;
-    const padT = 24;
-    const padB = 28;
+    const padL = 70;
+    const padR = 58;
+    const padT = 36;
+    const padB = 34;
     const plotW = Math.max(40, w - padL - padR);
     const plotH = Math.max(40, h - padT - padB);
 
     if (history.length === 0) {
-      ctx.fillStyle = '#a89f91';
-      ctx.font = '700 11px "JetBrains Mono", Consolas, monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Inter", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('NO GENERATION HISTORY RECORDED YET', w * 0.5, h * 0.5);
+      ctx.fillText('No training history recorded yet', w * 0.5, h * 0.5);
       ctx.restore();
       return;
     }
@@ -1945,8 +1960,8 @@ export class NeuralOverlay {
     const xForIndex = (i: number): number =>
       n === 1 ? padL + plotW * 0.5 : padL + (i / (n - 1)) * plotW;
 
-    // Subtle horizontal gridlines
-    ctx.strokeStyle = 'rgba(231, 223, 211, 0.08)';
+    // Soft horizontal gridlines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let g = 0; g <= 4; g++) {
@@ -1956,22 +1971,22 @@ export class NeuralOverlay {
     }
     ctx.stroke();
 
-    // Axes border
-    ctx.strokeStyle = 'rgba(231, 223, 211, 0.2)';
+    // Subtle axes
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.beginPath();
     ctx.moveTo(padL + 0.5, padT);
     ctx.lineTo(padL + 0.5, padT + plotH + 0.5);
     ctx.lineTo(padL + plotW, padT + plotH + 0.5);
     ctx.stroke();
 
-    // Tactic discovery vertical milestone markers
+    // Tactic discovery subtle vertical pins
     const minGen = history[0].generation;
     const maxGen = history[n - 1].generation;
     const genSpan = Math.max(1, maxGen - minGen);
 
     ctx.save();
-    ctx.setLineDash([2, 3]);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.2)';
     ctx.lineWidth = 1;
     for (const tac of this.bundle.discoveredTactics) {
       const frac = clamp((tac.discoveredAtGen - minGen) / genSpan, 0, 1);
@@ -1981,20 +1996,14 @@ export class NeuralOverlay {
       ctx.lineTo(tx, padT + plotH);
       ctx.stroke();
 
-      // Small cobalt diamond at top of discovery pin
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath();
-      ctx.moveTo(tx, padT - 4);
-      ctx.lineTo(tx + 3, padT);
-      ctx.lineTo(tx, padT + 4);
-      ctx.lineTo(tx - 3, padT);
-      ctx.closePath();
+      ctx.arc(tx, padT, 3, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
     if (this.chartMode === 'fitness') {
-      // Compute Fitness & Round scales
       let maxFit = 100;
       let minFit = 0;
       let maxRound = 2;
@@ -2006,11 +2015,12 @@ export class NeuralOverlay {
       maxFit *= 1.08;
       const fitRange = Math.max(1, maxFit - minFit);
       const yFit = (v: number): number => padT + plotH - ((v - minFit) / fitRange) * plotH;
-      const yRound = (r: number): number => padT + plotH - (r / Math.max(1, maxRound + 0.5)) * plotH;
+      const yRound = (r: number): number =>
+        padT + plotH - (r / Math.max(1, maxRound + 0.5)) * plotH;
 
-      // Best Fitness translucent emerald area fill
+      // Best Fitness soft emerald fill
       const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-      grad.addColorStop(0, 'rgba(34, 197, 94, 0.24)');
+      grad.addColorStop(0, 'rgba(34, 197, 94, 0.22)');
       grad.addColorStop(1, 'rgba(34, 197, 94, 0.01)');
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -2022,9 +2032,9 @@ export class NeuralOverlay {
       ctx.closePath();
       ctx.fill();
 
-      // Best Round cobalt step-line (right axis)
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-      ctx.lineWidth = 1.4;
+      // Best Round sky-blue curve (right axis)
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
@@ -2034,11 +2044,11 @@ export class NeuralOverlay {
       }
       ctx.stroke();
 
-      // Avg Fitness brass dashed curve
+      // Avg Fitness amber dashed curve
       ctx.save();
-      ctx.strokeStyle = '#d9a441';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
@@ -2051,7 +2061,7 @@ export class NeuralOverlay {
 
       // Best Fitness primary emerald curve
       ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
@@ -2061,53 +2071,53 @@ export class NeuralOverlay {
       }
       ctx.stroke();
 
-      // Y-axis Left Labels (Fitness)
-      ctx.font = '700 9px "JetBrains Mono", Consolas, monospace';
-      ctx.fillStyle = 'rgba(168, 159, 145, 0.78)';
+      // Y-axis Left Labels (Fitness) — crisp 12px IBM Plex Mono
+      ctx.font = '500 12px "IBM Plex Mono", monospace';
+      ctx.fillStyle = '#94a3b8';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       for (let g = 0; g <= 4; g++) {
         const val = maxFit - (g / 4) * fitRange;
         const gy = padT + (g / 4) * plotH;
-        ctx.fillText(Math.round(val).toLocaleString(), padL - 6, gy);
+        ctx.fillText(Math.round(val).toLocaleString(), padL - 10, gy);
       }
 
-      // Y-axis Right Labels (Best Round)
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+      // Y-axis Right Labels (Round)
+      ctx.fillStyle = '#38bdf8';
       ctx.textAlign = 'left';
       for (let g = 0; g <= 4; g++) {
         const rVal = ((4 - g) / 4) * (maxRound + 0.5);
         const gy = padT + (g / 4) * plotH;
-        ctx.fillText(`R${Math.max(1, Math.round(rVal))}`, padL + plotW + 6, gy);
+        ctx.fillText(`R${Math.max(1, Math.round(rVal))}`, padL + plotW + 10, gy);
       }
 
-      // Top Chart Legend
-      this.drawChartLegend(ctx, padL + 4, 10, [
-        { color: '#22c55e', label: 'BEST FITNESS' },
-        { color: '#d9a441', label: 'AVG FITNESS' },
-        { color: '#38bdf8', label: 'BEST ROUND' },
-        { color: '#38bdf8', label: '◆ TACTIC DISCOVERED' },
+      this.drawChartLegend(ctx, padL, 14, [
+        { color: '#22c55e', label: 'Best Fitness' },
+        { color: '#f59e0b', label: 'Avg Fitness' },
+        { color: '#38bdf8', label: 'Best Round' },
       ]);
 
-      // Hover markers
       if (this.chartHoverIdx >= 0 && this.chartHoverIdx < n) {
         const hx = xForIndex(this.chartHoverIdx);
         const entry = history[this.chartHoverIdx];
         this.drawHoverCrosshair(ctx, hx, padT, plotH, [
           { y: yFit(entry.bestFitness), color: '#22c55e' },
-          { y: yFit(entry.avgFitness), color: '#d9a441' },
+          { y: yFit(entry.avgFitness), color: '#f59e0b' },
           { y: yRound(entry.bestRound), color: '#38bdf8' },
         ]);
       }
     } else {
-      // Combat & Survival Mode: Best Kills (left axis), Headshot % & Kiting % (right 0..100% axis)
+      // Round & Kills mode: Best Kills (left axis), Best Round & Kiting % (right axis)
       let maxKills = 5;
+      let maxRound = 2;
       for (let i = 0; i < n; i++) {
         if (history[i].bestKills > maxKills) maxKills = history[i].bestKills;
+        if (history[i].bestRound > maxRound) maxRound = history[i].bestRound;
       }
       maxKills = Math.ceil(maxKills * 1.12);
       const yKills = (k: number): number => padT + plotH - (k / maxKills) * plotH;
-      const yPct = (p: number): number => padT + plotH - clamp(p, 0, 1) * plotH;
+      const yRound = (r: number): number =>
+        padT + plotH - (r / Math.max(1, maxRound + 0.5)) * plotH;
 
       // Best Kills subtle crimson area
       const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
@@ -2123,33 +2133,36 @@ export class NeuralOverlay {
       ctx.closePath();
       ctx.fill();
 
-      // Kiting Score (emerald)
-      ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 1.6;
+      // Best Round (sky blue)
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
-        const py = yPct(history[i].bestKitingScore);
+        const py = yRound(history[i].bestRound);
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
       ctx.stroke();
 
-      // Headshot Rate (brass)
-      ctx.strokeStyle = '#d9a441';
+      // Avg Kills (amber dashed)
+      ctx.save();
+      ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
-        const py = yPct(history[i].bestHeadshotRate);
+        const py = yKills(history[i].avgKills);
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
       ctx.stroke();
+      ctx.restore();
 
       // Best Kills (crimson)
       ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2.1;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = xForIndex(i);
@@ -2160,27 +2173,27 @@ export class NeuralOverlay {
       ctx.stroke();
 
       // Left axis: Kills
-      ctx.font = '700 9px "JetBrains Mono", Consolas, monospace';
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
+      ctx.font = '500 12px "IBM Plex Mono", monospace';
+      ctx.fillStyle = '#fca5a5';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       for (let g = 0; g <= 4; g++) {
         const kv = Math.round(((4 - g) / 4) * maxKills);
-        ctx.fillText(String(kv), padL - 6, padT + (g / 4) * plotH);
+        ctx.fillText(String(kv), padL - 10, padT + (g / 4) * plotH);
       }
 
-      // Right axis: 0..100%
-      ctx.fillStyle = 'rgba(168, 159, 145, 0.78)';
+      // Right axis: Round
+      ctx.fillStyle = '#38bdf8';
       ctx.textAlign = 'left';
       for (let g = 0; g <= 4; g++) {
-        const pv = Math.round(((4 - g) / 4) * 100);
-        ctx.fillText(`${pv}%`, padL + plotW + 6, padT + (g / 4) * plotH);
+        const rv = ((4 - g) / 4) * (maxRound + 0.5);
+        ctx.fillText(`R${Math.max(1, Math.round(rv))}`, padL + plotW + 10, padT + (g / 4) * plotH);
       }
 
-      this.drawChartLegend(ctx, padL + 4, 10, [
-        { color: '#ef4444', label: 'BEST KILLS' },
-        { color: '#22c55e', label: 'KITING SCORE %' },
-        { color: '#d9a441', label: 'HEADSHOT %' },
+      this.drawChartLegend(ctx, padL, 14, [
+        { color: '#ef4444', label: 'Best Kills' },
+        { color: '#f59e0b', label: 'Avg Kills' },
+        { color: '#38bdf8', label: 'Best Round' },
       ]);
 
       if (this.chartHoverIdx >= 0 && this.chartHoverIdx < n) {
@@ -2188,29 +2201,29 @@ export class NeuralOverlay {
         const entry = history[this.chartHoverIdx];
         this.drawHoverCrosshair(ctx, hx, padT, plotH, [
           { y: yKills(entry.bestKills), color: '#ef4444' },
-          { y: yPct(entry.bestKitingScore), color: '#22c55e' },
-          { y: yPct(entry.bestHeadshotRate), color: '#d9a441' },
+          { y: yKills(entry.avgKills), color: '#f59e0b' },
+          { y: yRound(entry.bestRound), color: '#38bdf8' },
         ]);
       }
     }
 
-    // X-axis generation tick labels
-    ctx.font = '700 9px "JetBrains Mono", Consolas, monospace';
-    ctx.fillStyle = 'rgba(168, 159, 145, 0.72)';
+    // X-axis generation tick labels (crisp 12px IBM Plex Mono)
+    ctx.font = '500 12px "IBM Plex Mono", monospace';
+    ctx.fillStyle = '#94a3b8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    const xTicks = Math.min(6, n);
+    const xTicks = Math.min(7, n);
     for (let t = 0; t < xTicks; t++) {
       const idx = xTicks === 1 ? 0 : Math.round((t / (xTicks - 1)) * (n - 1));
-      ctx.fillText(`G${history[idx].generation}`, xForIndex(idx), padT + plotH + 8);
+      ctx.fillText(`Gen ${history[idx].generation}`, xForIndex(idx), padT + plotH + 10);
     }
 
-    // Milestone brass ticks along X-axis
+    // Milestone amber ticks along X-axis
     for (const ms of this.bundle.milestones) {
       const frac = clamp((ms.generation - minGen) / genSpan, 0, 1);
       const mx = padL + frac * plotW;
-      ctx.fillStyle = '#f2c66d';
-      ctx.fillRect(mx - 1.5, padT + plotH - 2, 3, 5);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(mx - 1.5, padT + plotH - 3, 3, 6);
     }
 
     ctx.restore();
@@ -2222,17 +2235,19 @@ export class NeuralOverlay {
     y: number,
     items: ReadonlyArray<{ color: string; label: string }>
   ): void {
-    ctx.font = '700 8.5px "JetBrains Mono", Consolas, monospace';
+    ctx.font = '500 12px "Inter", system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     let x = startX;
     for (const item of items) {
       ctx.fillStyle = item.color;
-      ctx.fillRect(x, y - 3, 8, 5);
-      x += 12;
-      ctx.fillStyle = 'rgba(231, 223, 211, 0.8)';
+      ctx.beginPath();
+      ctx.arc(x + 4, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      x += 14;
+      ctx.fillStyle = '#cbd5e1';
       ctx.fillText(item.label, x, y);
-      x += ctx.measureText(item.label).width + 14;
+      x += ctx.measureText(item.label).width + 20;
     }
   }
 
@@ -2243,7 +2258,7 @@ export class NeuralOverlay {
     plotH: number,
     dots: ReadonlyArray<{ y: number; color: string }>
   ): void {
-    ctx.strokeStyle = 'rgba(231, 223, 211, 0.35)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(hx + 0.5, padT);
@@ -2253,10 +2268,10 @@ export class NeuralOverlay {
     for (const d of dots) {
       ctx.fillStyle = d.color;
       ctx.beginPath();
-      ctx.arc(hx, d.y, 3.6, 0, Math.PI * 2);
+      ctx.arc(hx, d.y, 4.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#07080b';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#0a0d12';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
   }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  AmmoModId,
   AnnouncementEvent,
   BarrierWindowRuntime,
   DoorRuntime,
@@ -16,12 +17,18 @@ import type {
   ZoneId,
 } from '../types';
 import {
-  WEAPONS,
+  AMMO_MODS,
+  AMMO_MOD_COST,
+  AMMO_MOD_ORDER,
   MYSTERY_BOX_POOL,
+  WEAPONS,
   createWeaponInstance,
+  getAmmoCacheCost,
+  getPapNextCost,
   getWeaponDisplayName,
   getWeaponMagSize,
   getWeaponMaxReserve,
+  getWeaponPapTier,
 } from '../config/weapons';
 import { PERKS } from '../config/perks';
 import { type BuiltMap, syncBarrierPlanks } from './MapBuilder';
@@ -44,6 +51,10 @@ export interface InteractContext {
   onPointsPopup(amount: number, label?: string, negative?: boolean): void;
   onAnnounce(ev: AnnouncementEvent): void;
   onStatIncrement(stat: 'doorsOpened' | 'barriersRepaired' | 'mysteryBoxUses' | 'packAPunches'): void;
+  onArmorRefill?(): void;
+  onMonkeyRefill?(): void;
+  onAmmoModApplied?(mod: Exclude<AmmoModId, 'none'>): void;
+  onAmmoCacheRefill?(): void;
 }
 
 interface CandidateAction {
@@ -69,22 +80,54 @@ const MYSTERY_BOX_RELOCATE_DURATION = 1.4;
 const PAP_UPGRADE_DURATION = 3.2;
 const PAP_CLAIM_DURATION = 14.0;
 
+const ARMOR_REFILL_COST = 1000;
+const MONKEY_BOMB_COST = 1000;
+
 const LEVER_OFF_ANGLE = -0.65;
 const LEVER_ON_ANGLE = 0.65;
 
 function getPerkAccent(perk: PerkId): AnnouncementEvent['accent'] {
   switch (perk) {
     case 'quick_revive':
+    case 'phd_slider':
       return 'cyan';
     case 'juggernog':
       return 'blood';
     case 'speed_cola':
+    case 'mule_kick':
       return 'green';
     case 'double_tap':
     case 'stamin_up':
+    case 'deadshot':
     default:
       return 'gold';
   }
+}
+
+function getNextAmmoMod(current: AmmoModId): Exclude<AmmoModId, 'none'> {
+  if (current === 'none') return AMMO_MOD_ORDER[0];
+  const idx = AMMO_MOD_ORDER.indexOf(current);
+  if (idx < 0) return AMMO_MOD_ORDER[0];
+  return AMMO_MOD_ORDER[(idx + 1) % AMMO_MOD_ORDER.length];
+}
+
+function getAmmoModAccent(mod: Exclude<AmmoModId, 'none'>): AnnouncementEvent['accent'] {
+  switch (mod) {
+    case 'napalm_burst':
+      return 'blood';
+    case 'shatter_blast':
+      return 'gold';
+    case 'dead_wire':
+    case 'cryofreeze':
+    default:
+      return 'cyan';
+  }
+}
+
+function getPapTierRoman(tier: 1 | 2 | 3): 'I' | 'II' | 'III' {
+  if (tier === 3) return 'III';
+  if (tier === 2) return 'II';
+  return 'I';
 }
 
 export class InteractablesManager {
@@ -365,11 +408,14 @@ export class InteractablesManager {
           onPress: () => this.tryWallBuy(wb, ctx),
         });
       } else {
-        const maxReserve = getWeaponMaxReserve(owned);
-        const maxMag = getWeaponMagSize(owned);
+        const effectiveOwned =
+          owned.upgraded && owned.papTier === 0 ? { ...owned, papTier: 1 as const } : owned;
+        const maxReserve = getWeaponMaxReserve(effectiveOwned);
+        const maxMag = getWeaponMagSize(effectiveOwned);
         const isFull = owned.reserveAmmo >= maxReserve && owned.ammoInMag >= maxMag;
-        const ammoCost = owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
-        const displayName = getWeaponDisplayName(owned);
+        const isUpgraded = getWeaponPapTier(effectiveOwned) > 0 || owned.upgraded;
+        const ammoCost = isUpgraded ? 4500 : Math.floor(wb.cost / 2);
+        const displayName = getWeaponDisplayName(effectiveOwned);
 
         candidates.push({
           score,
@@ -378,8 +424,8 @@ export class InteractablesManager {
             label: isFull ? `${displayName} Ammo Full` : `Buy ${displayName} Ammo`,
             sublabel: isFull
               ? 'Maximum Ammunition'
-              : owned.upgraded
-                ? 'Pack-a-Punch Ammo — Press [F]'
+              : isUpgraded
+                ? 'Pack-a-Punch Ammo'
                 : 'Press [F]',
             cost: isFull ? undefined : ammoCost,
             canAfford: !isFull && player.points >= ammoCost,
@@ -545,7 +591,7 @@ export class InteractablesManager {
       }
     }
 
-    // 7. Pack-a-Punch Machine (same zone)
+    // 7. Pack-a-Punch Machine — 3-Tier Upgrade (5,000 -> 12,000 -> 25,000) + Tier III Ammo Mods
     if (mapDef.packAPunch.zone === player.currentZone) {
       const pap = mapDef.packAPunch;
       const priority = this.packAPunch.state === 'ready' ? 0.4 : 0.1;
@@ -557,7 +603,7 @@ export class InteractablesManager {
             prompt: {
               id: 'pack_a_punch',
               label: 'Pack-a-Punch',
-              sublabel: 'Requires Power — Flip Switch in Generator Hall',
+              sublabel: 'Requires Power — Activate Switch in Generator Hall',
               canAfford: false,
               kind: 'pap',
             },
@@ -601,35 +647,180 @@ export class InteractablesManager {
               },
               onPress: () => ctx.audio.playDenied(),
             });
-          } else if (activeWeapon.upgraded) {
-            candidates.push({
-              score,
-              prompt: {
-                id: 'pack_a_punch',
-                label: `${WEAPONS[activeWeapon.id].papName}`,
-                sublabel: 'Weapon Already Pack-a-Punched',
-                canAfford: false,
-                kind: 'pap',
-              },
-              onPress: () => ctx.audio.playDenied(),
-            });
           } else {
-            const spec = WEAPONS[activeWeapon.id];
-            const canAfford = player.points >= pap.cost;
-            candidates.push({
-              score,
-              prompt: {
-                id: 'pack_a_punch',
-                label: `Pack-a-Punch ${spec.name}`,
-                sublabel: `Upgrade → ${spec.papName} [F]`,
-                cost: pap.cost,
-                canAfford,
-                kind: 'pap',
-              },
-              onPress: () => this.tryStartPackAPunch(ctx),
-            });
+            const tier = getWeaponPapTier(activeWeapon);
+            const nextCost = getPapNextCost(activeWeapon);
+            if (nextCost !== null) {
+              const nextTier = (tier + 1) as 1 | 2 | 3;
+              const tierRoman = getPapTierRoman(nextTier);
+              const spec = WEAPONS[activeWeapon.id];
+              const targetName =
+                nextTier === 1 ? spec.papName : `${spec.papName} ${tierRoman}`;
+              const canAfford = player.points >= nextCost;
+              candidates.push({
+                score,
+                prompt: {
+                  id: 'pack_a_punch',
+                  label:
+                    nextTier === 1
+                      ? `Pack-a-Punch ${spec.name}`
+                      : `Pack-a-Punch Tier ${tierRoman}`,
+                  sublabel: canAfford ? `Upgrade to ${targetName}` : 'Insufficient Points',
+                  cost: nextCost,
+                  canAfford,
+                  kind: 'pap',
+                },
+                onPress: () => this.tryStartPackAPunch(ctx),
+              });
+            } else {
+              // Max Tier III weapon: allow cycling Elemental Ammo Mods for 2,000 pts!
+              const nextModId = getNextAmmoMod(activeWeapon.ammoMod);
+              const nextMod = AMMO_MODS[nextModId];
+              const canAfford = player.points >= AMMO_MOD_COST;
+              candidates.push({
+                score,
+                prompt: {
+                  id: 'pack_a_punch_mod',
+                  label: `Equip ${nextMod.name} Ammo Mod`,
+                  sublabel: canAfford ? nextMod.description : 'Insufficient Points',
+                  cost: AMMO_MOD_COST,
+                  canAfford,
+                  kind: 'pap',
+                },
+                onPress: () => this.tryApplyAmmoMod(ctx, 'pap'),
+              });
+            }
           }
         }
+      }
+    }
+
+    // 8. Armor & Tactical Bench (Smart Priority: Armor Plates -> Monkey Bombs -> Ammo Mod)
+    for (const bench of mapDef.armorBenches ?? []) {
+      if (bench.zone !== player.currentZone) continue;
+      const score = scoreTarget(bench.x, 1.15, bench.z, INTERACT_REACH);
+      if (score === null) continue;
+
+      if (player.armor < player.maxArmor) {
+        const canAfford = player.points >= ARMOR_REFILL_COST;
+        candidates.push({
+          score,
+          prompt: {
+            id: `armor_bench_${bench.id}`,
+            label: 'Refill Armor Plates',
+            sublabel: canAfford
+              ? `Restore Ballistic Armor (${Math.round(player.armor)}/${player.maxArmor})`
+              : 'Insufficient Points',
+            cost: ARMOR_REFILL_COST,
+            canAfford,
+            kind: 'armor_bench',
+          },
+          onPress: () => this.tryRefillArmor(ctx),
+        });
+      } else if (player.monkeyBombs < player.maxMonkeyBombs) {
+        const canAfford = player.points >= MONKEY_BOMB_COST;
+        candidates.push({
+          score,
+          prompt: {
+            id: `armor_bench_${bench.id}`,
+            label: 'Buy Monkey Bombs',
+            sublabel: canAfford
+              ? `Refill Tactical Decoys (${player.monkeyBombs}/${player.maxMonkeyBombs})`
+              : 'Insufficient Points',
+            cost: MONKEY_BOMB_COST,
+            canAfford,
+            kind: 'armor_bench',
+          },
+          onPress: () => this.tryBuyMonkeyBombs(ctx),
+        });
+      } else {
+        const activeWeapon = player.weapons[player.activeWeaponIndex];
+        if (!activeWeapon) {
+          candidates.push({
+            score,
+            prompt: {
+              id: `armor_bench_${bench.id}`,
+              label: 'Armor Bench',
+              sublabel: 'Equip a weapon to install Ammo Mods',
+              canAfford: false,
+              kind: 'armor_bench',
+            },
+            onPress: () => ctx.audio.playDenied(),
+          });
+        } else {
+          const nextModId = getNextAmmoMod(activeWeapon.ammoMod);
+          const nextMod = AMMO_MODS[nextModId];
+          const canAfford = player.points >= AMMO_MOD_COST;
+          candidates.push({
+            score,
+            prompt: {
+              id: `armor_bench_${bench.id}`,
+              label: `Equip ${nextMod.name} Ammo Mod`,
+              sublabel: canAfford ? nextMod.description : 'Insufficient Points',
+              cost: AMMO_MOD_COST,
+              canAfford,
+              kind: 'armor_bench',
+            },
+            onPress: () => this.tryApplyAmmoMod(ctx, 'armor_bench'),
+          });
+        }
+      }
+    }
+
+    // 9. Ammo Cache Crates (Refill any equipped weapon's ammo)
+    for (const cache of mapDef.ammoCaches ?? []) {
+      if (cache.zone !== player.currentZone) continue;
+      const score = scoreTarget(cache.x, 0.85, cache.z, INTERACT_REACH);
+      if (score === null) continue;
+
+      const activeWeapon = player.weapons[player.activeWeaponIndex];
+      if (!activeWeapon) {
+        candidates.push({
+          score,
+          prompt: {
+            id: `ammo_cache_${cache.id}`,
+            label: 'Ammo Cache',
+            sublabel: 'No Weapon Equipped',
+            canAfford: false,
+            kind: 'ammo_cache',
+          },
+          onPress: () => ctx.audio.playDenied(),
+        });
+        continue;
+      }
+
+      const maxMag = getWeaponMagSize(activeWeapon);
+      const maxReserve = getWeaponMaxReserve(activeWeapon);
+      const isFull = activeWeapon.ammoInMag >= maxMag && activeWeapon.reserveAmmo >= maxReserve;
+      const displayName = getWeaponDisplayName(activeWeapon);
+
+      if (!isFull) {
+        const cost = getAmmoCacheCost(activeWeapon);
+        const canAfford = player.points >= cost;
+        candidates.push({
+          score,
+          prompt: {
+            id: `ammo_cache_${cache.id}`,
+            label: `Refill ${displayName} Ammo`,
+            sublabel: canAfford ? 'Fill Magazine & Reserve' : 'Insufficient Points',
+            cost,
+            canAfford,
+            kind: 'ammo_cache',
+          },
+          onPress: () => this.tryAmmoCacheRefill(ctx),
+        });
+      } else {
+        candidates.push({
+          score,
+          prompt: {
+            id: `ammo_cache_${cache.id}`,
+            label: `${displayName} Ammo Full`,
+            sublabel: 'Maximum Ammunition',
+            canAfford: false,
+            kind: 'ammo_cache',
+          },
+          onPress: () => ctx.audio.playDenied(),
+        });
       }
     }
 
@@ -664,7 +855,8 @@ export class InteractablesManager {
 
   private giveWeaponToPlayer(ctx: InteractContext, weapon: WeaponInstance): void {
     const player = ctx.player;
-    if (player.weapons.length < 2) {
+    const maxWeapons = player.perks.has('mule_kick') ? 3 : 2;
+    if (player.weapons.length < maxWeapons) {
       player.weapons.push(weapon);
       player.activeWeaponIndex = player.weapons.length - 1;
     } else {
@@ -723,18 +915,118 @@ export class InteractablesManager {
       this.giveWeaponToPlayer(ctx, inst);
       ctx.audio.playPurchase();
     } else {
+      if (owned.upgraded && owned.papTier === 0) {
+        owned.papTier = 1;
+      }
       const maxReserve = getWeaponMaxReserve(owned);
       const maxMag = getWeaponMagSize(owned);
       if (owned.reserveAmmo >= maxReserve && owned.ammoInMag >= maxMag) {
         ctx.audio.playDenied();
         return;
       }
-      const ammoCost = owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
+      const isUpgraded = getWeaponPapTier(owned) > 0 || owned.upgraded;
+      const ammoCost = isUpgraded ? 4500 : Math.floor(wb.cost / 2);
       if (!this.spendPoints(ctx, ammoCost, 'AMMO')) return;
       owned.reserveAmmo = maxReserve;
       owned.ammoInMag = maxMag;
       ctx.audio.playPurchase();
     }
+  }
+
+  private tryRefillArmor(ctx: InteractContext): void {
+    const player = ctx.player;
+    if (player.armor >= player.maxArmor) {
+      ctx.audio.playDenied();
+      return;
+    }
+    if (!this.spendPoints(ctx, ARMOR_REFILL_COST, 'ARMOR PLATES')) return;
+
+    player.armor = player.maxArmor;
+    player.armorFlash = 0.55;
+    ctx.audio.playPurchase();
+    ctx.onArmorRefill?.();
+    ctx.onAnnounce({
+      title: 'ARMOR PLATES REFILLED',
+      subtitle: `Ballistic Armor ${player.maxArmor}/${player.maxArmor}`,
+      accent: 'cyan',
+      duration: 2.2,
+    });
+  }
+
+  private tryBuyMonkeyBombs(ctx: InteractContext): void {
+    const player = ctx.player;
+    if (player.monkeyBombs >= player.maxMonkeyBombs) {
+      ctx.audio.playDenied();
+      return;
+    }
+    if (!this.spendPoints(ctx, MONKEY_BOMB_COST, 'MONKEY BOMBS')) return;
+
+    player.monkeyBombs = player.maxMonkeyBombs;
+    ctx.audio.playPurchase();
+    ctx.onMonkeyRefill?.();
+    ctx.onAnnounce({
+      title: 'MONKEY BOMBS EQUIPPED',
+      subtitle: `Tactical Decoys Ready (${player.monkeyBombs}/${player.maxMonkeyBombs})`,
+      accent: 'gold',
+      duration: 2.4,
+    });
+  }
+
+  private tryApplyAmmoMod(ctx: InteractContext, source: 'pap' | 'armor_bench'): void {
+    const player = ctx.player;
+    const activeWeapon = player.weapons[player.activeWeaponIndex];
+    if (!activeWeapon) {
+      ctx.audio.playDenied();
+      return;
+    }
+    if (source === 'pap' && (!ctx.powerOn || getWeaponPapTier(activeWeapon) < 3)) {
+      ctx.audio.playDenied();
+      return;
+    }
+
+    const nextModId = getNextAmmoMod(activeWeapon.ammoMod);
+    const nextMod = AMMO_MODS[nextModId];
+    if (!this.spendPoints(ctx, AMMO_MOD_COST, nextMod.name.toUpperCase())) return;
+
+    activeWeapon.ammoMod = nextModId;
+    ctx.audio.playAmmoMod(nextModId);
+    ctx.audio.playPurchase();
+    if (source === 'pap') {
+      const sparkPos = new THREE.Vector3();
+      this.builtMap.packAPunch.slotMount.getWorldPosition(sparkPos);
+      ctx.vfx.spawnSparks(sparkPos, 10);
+    }
+    ctx.onAmmoModApplied?.(nextModId);
+    ctx.onAnnounce({
+      title: `${nextMod.name.toUpperCase()} EQUIPPED`,
+      subtitle: `${getWeaponDisplayName(activeWeapon)} — ${nextMod.description}`,
+      accent: getAmmoModAccent(nextModId),
+      duration: 2.8,
+    });
+  }
+
+  private tryAmmoCacheRefill(ctx: InteractContext): void {
+    const player = ctx.player;
+    const activeWeapon = player.weapons[player.activeWeaponIndex];
+    if (!activeWeapon) {
+      ctx.audio.playDenied();
+      return;
+    }
+
+    const maxMag = getWeaponMagSize(activeWeapon);
+    const maxReserve = getWeaponMaxReserve(activeWeapon);
+    if (activeWeapon.ammoInMag >= maxMag && activeWeapon.reserveAmmo >= maxReserve) {
+      ctx.audio.playDenied();
+      return;
+    }
+
+    const cost = getAmmoCacheCost(activeWeapon);
+    if (!this.spendPoints(ctx, cost, 'AMMO CACHE')) return;
+
+    activeWeapon.ammoInMag = maxMag;
+    activeWeapon.reserveAmmo = maxReserve;
+    ctx.audio.playPurchase();
+    ctx.onAmmoCacheRefill?.();
   }
 
   private tryBuyPerk(perkId: PerkId, ctx: InteractContext): void {
@@ -1061,12 +1353,21 @@ export class InteractablesManager {
 
     const player = ctx.player;
     const active = player.weapons[player.activeWeaponIndex];
-    if (!active || active.upgraded) {
+    if (!active) {
       ctx.audio.playDenied();
       return;
     }
 
-    if (!this.spendPoints(ctx, ctx.mapDef.packAPunch.cost, 'PACK-A-PUNCH')) return;
+    const currentTier = getWeaponPapTier(active);
+    const nextCost = getPapNextCost(active);
+    if (nextCost === null) {
+      ctx.audio.playDenied();
+      return;
+    }
+
+    const nextTier = (currentTier + 1) as 1 | 2 | 3;
+    const tierRoman = getPapTierRoman(nextTier);
+    if (!this.spendPoints(ctx, nextCost, `PACK-A-PUNCH ${tierRoman}`)) return;
 
     // Remove weapon temporarily while machine upgrades it (switch to other weapon or melee-only)
     player.weapons.splice(player.activeWeaponIndex, 1);
@@ -1077,7 +1378,8 @@ export class InteractablesManager {
     }
     ctx.onWeaponChanged();
 
-    const upgraded = createWeaponInstance(active.id, true);
+    // Advances papTier (0->1, 1->2, 2->3), sets upgraded = true, preserves ammoMod, and refills to new tier capacity
+    const upgraded = createWeaponInstance(active.id, true, nextTier, active.ammoMod);
     this.packAPunch.weaponInstance = upgraded;
     this.packAPunch.state = 'upgrading';
     this.packAPunch.timer = PAP_UPGRADE_DURATION;
@@ -1085,7 +1387,7 @@ export class InteractablesManager {
 
     this.mountPreviewMesh(
       this.builtMap.packAPunch.slotMount,
-      this.getWeaponPreviewMesh(active.id, false)
+      this.getWeaponPreviewMesh(active.id, currentTier > 0)
     );
 
     ctx.audio.playPackAPunch('start');
@@ -1150,9 +1452,11 @@ export class InteractablesManager {
         papObj.slotMount.position.copy(this.papSlotBasePos);
 
         const papName = getWeaponDisplayName(this.packAPunch.weaponInstance);
+        const papTier = Math.max(1, getWeaponPapTier(this.packAPunch.weaponInstance)) as 1 | 2 | 3;
+        const tierRoman = getPapTierRoman(papTier);
         ctx.audio.playPackAPunch('ready');
         ctx.onAnnounce({
-          title: 'PACK-A-PUNCH READY!',
+          title: `PACK-A-PUNCH TIER ${tierRoman}`,
           subtitle: `Claim ${papName}`,
           accent: 'cyan',
           duration: 3.4,
@@ -1221,7 +1525,7 @@ export class InteractablesManager {
     const cached = this.weaponMeshCache.get(key);
     if (cached) return cached;
 
-    const glbTemplate = this.assets?.weapons[weaponId];
+    const glbTemplate = this.assets?.weapons?.[weaponId];
     const mesh = glbTemplate
       ? this.buildGlbWeaponPreview(glbTemplate, weaponId, upgraded)
       : this.buildMiniWeaponMesh(weaponId, upgraded);
@@ -1249,7 +1553,12 @@ export class InteractablesManager {
     box.getCenter(center);
 
     const maxDim = Math.max(size.x, size.y, size.z, 0.01);
-    const targetSpan = weaponId === 'm1911' || weaponId === 'raygun' ? 0.52 : 0.92;
+    const targetSpan =
+      weaponId === 'm1911' || weaponId === 'raygun'
+        ? 0.52
+        : weaponId === 'raygun_mk2'
+          ? 0.64
+          : 0.92;
     const scale = targetSpan / maxDim;
 
     model.position.sub(center);
@@ -1276,7 +1585,9 @@ export class InteractablesManager {
             mat.metalness = Math.max(mat.metalness, 0.72);
             mat.needsUpdate = true;
           } else if (lowerName.startsWith('glow_')) {
-            mat.emissive.setHex(weaponId === 'raygun' ? 0xff1e42 : 0x38bdf8);
+            mat.emissive.setHex(
+              weaponId === 'raygun' || weaponId === 'raygun_mk2' ? 0xff1e42 : 0x38bdf8
+            );
             mat.emissiveIntensity = 1.6;
             mat.needsUpdate = true;
           }
@@ -1317,12 +1628,20 @@ export class InteractablesManager {
       roughness: 0.25,
     });
     const glowMat = new THREE.MeshBasicMaterial({
-      color: upgraded ? 0xff2a5f : weaponId === 'thundergun' ? 0x38bdf8 : 0x39ff14,
+      color: upgraded
+        ? 0xff2a5f
+        : weaponId === 'thundergun' || weaponId === 'wunderwaffe'
+          ? 0x38bdf8
+          : 0x39ff14,
     });
 
-    if (spec.weaponClass === 'wonder_ray') {
-      // Iconic retro Ray Gun silhouette
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.42, 10), bodyMat);
+    if (spec.weaponClass === 'wonder_ray' || spec.weaponClass === 'wonder_ray_burst') {
+      // Iconic retro Ray Gun / Ray Gun Mark II silhouette
+      const isMk2 = spec.weaponClass === 'wonder_ray_burst';
+      const body = new THREE.Mesh(
+        new THREE.CylinderGeometry(isMk2 ? 0.055 : 0.065, 0.075, isMk2 ? 0.56 : 0.42, 10),
+        bodyMat
+      );
       body.rotation.z = Math.PI * 0.5;
       group.add(body);
 
@@ -1338,12 +1657,31 @@ export class InteractablesManager {
           glowMat
         );
         ring.rotation.y = Math.PI * 0.5;
-        ring.position.set(0.05 + i * 0.09, 0, 0);
+        ring.position.set(0.05 + i * 0.1, 0, 0);
         group.add(ring);
       }
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), glowMat);
-      tip.position.set(0.28, 0, 0);
+      tip.position.set(isMk2 ? 0.34 : 0.28, 0, 0);
       group.add(tip);
+    } else if (spec.weaponClass === 'wonder_waffle') {
+      // Wunderwaffe DG-2 Tesla lightning rifle with glowing Element-115 vacuum bulbs
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 0.1), metalMat);
+      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.1, 0.07), bodyMat);
+      stock.position.set(-0.36, -0.02, 0);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.42, 10), metalMat);
+      barrel.rotation.z = Math.PI * 0.5;
+      barrel.position.set(0.42, 0.01, 0);
+      group.add(chassis, stock, barrel);
+
+      for (let i = 0; i < 3; i++) {
+        const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.12, 8), glowMat);
+        bulb.position.set(-0.08 + i * 0.11, 0.1, 0);
+        group.add(bulb);
+      }
+      const emitter = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.014, 6, 14), glowMat);
+      emitter.rotation.y = Math.PI * 0.5;
+      emitter.position.set(0.6, 0.01, 0);
+      group.add(emitter);
     } else if (spec.weaponClass === 'wonder_thunder') {
       // Massive cylindrical Thundergun cannon
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.68, 12), metalMat);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PerkId } from '../types';
 
 export interface TextureLibrary {
   concrete: THREE.CanvasTexture;
@@ -9,6 +10,8 @@ export interface TextureLibrary {
   wood: THREE.CanvasTexture;
   crate: THREE.CanvasTexture;
   sandbag: THREE.CanvasTexture;
+  labTile: THREE.CanvasTexture;
+  asphalt: THREE.CanvasTexture;
   papCamo: THREE.CanvasTexture;
   bloodDecal: THREE.CanvasTexture;
 }
@@ -477,7 +480,7 @@ function buildCrateTexture(): THREE.CanvasTexture {
   ctx.font = 'bold 20px monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('AMMO // 7.62', size / 2, size / 2 - 12);
+  ctx.fillText('AMMO 7.62 MM', size / 2, size / 2 - 12);
   ctx.font = 'bold 14px monospace';
   ctx.fillText('SECTOR 04 - LOT 115', size / 2, size / 2 + 16);
 
@@ -677,6 +680,132 @@ function buildBloodDecalTexture(): THREE.CanvasTexture {
   return finalizeTexture(canvas, false);
 }
 
+function buildLabTileTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size, size);
+  if (!ctx) return finalizeTexture(canvas, true);
+  const rand = mulberry32(115404);
+
+  // Dark clinical grout base
+  ctx.fillStyle = '#253133';
+  ctx.fillRect(0, 0, size, size);
+
+  const cols = 6;
+  const rows = 8;
+  const tileW = size / cols;
+  const tileH = size / rows;
+  const grout = 4;
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const tx = c * tileW + grout * 0.5;
+      const ty = r * tileH + grout * 0.5;
+      const tw = tileW - grout;
+      const th = tileH - grout;
+
+      // Sterile-grimy pale mint-slate ceramic variation
+      const base = 132 + Math.floor(rand() * 24);
+      const tintR = base - 8 + Math.floor(rand() * 6);
+      const tintG = base + 8 + Math.floor(rand() * 8);
+      const tintB = base + 6 + Math.floor(rand() * 8);
+      ctx.fillStyle = `rgb(${tintR},${tintG},${tintB})`;
+      ctx.fillRect(tx, ty, tw, th);
+
+      // Glossy top-left ceramic highlight & bottom-right bevel shadow
+      ctx.fillStyle = 'rgba(235,250,248,0.18)';
+      ctx.fillRect(tx, ty, tw, 3);
+      ctx.fillRect(tx, ty, 2, th);
+      ctx.fillStyle = 'rgba(18,28,30,0.24)';
+      ctx.fillRect(tx, ty + th - 3, tw, 3);
+
+      // Occasional hairline tile crack or discolored specimen stain
+      if (rand() < 0.16) {
+        ctx.strokeStyle = 'rgba(22,30,32,0.52)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(tx + rand() * tw, ty + rand() * th * 0.3);
+        ctx.lineTo(tx + rand() * tw, ty + th * (0.5 + rand() * 0.45));
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Subtle clinical containment stripe band across mid-wall
+  ctx.fillStyle = 'rgba(20,128,136,0.26)';
+  ctx.fillRect(0, size * 0.48, size, 22);
+  ctx.fillStyle = 'rgba(10,20,24,0.35)';
+  ctx.fillRect(0, size * 0.48 - 2, size, 2);
+  ctx.fillRect(0, size * 0.48 + 22, size, 2);
+
+  // Grimy chemical condensation & Element-115 teal seepage streaks
+  for (let i = 0; i < 24; i++) {
+    const sx = rand() * size;
+    const sy = rand() * size * 0.55;
+    const sh = 50 + rand() * 170;
+    const sw = 5 + rand() * 16;
+    const grad = ctx.createLinearGradient(sx, sy, sx, sy + sh);
+    const bio = rand() < 0.35;
+    grad.addColorStop(0, bio ? 'rgba(22,86,82,0.28)' : 'rgba(28,32,30,0.32)');
+    grad.addColorStop(0.6, bio ? 'rgba(22,86,82,0.12)' : 'rgba(28,32,30,0.14)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, sy, sw, sh);
+  }
+
+  addSpeckleNoise(ctx, size, size, rand, 4800, 1, 2.2, 0.12, 0.2);
+  return finalizeTexture(canvas, true);
+}
+
+function buildAsphaltTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size, size);
+  if (!ctx) return finalizeTexture(canvas, true);
+  const rand = mulberry32(464024);
+
+  // Dark weathered military helipad tarmac base
+  ctx.fillStyle = '#272b30';
+  ctx.fillRect(0, 0, size, size);
+
+  // Broad weathered tarmac & oil/scorch mottling
+  for (let i = 0; i < 85; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 20 + rand() * 72;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    const tone = Math.floor(24 + rand() * 34);
+    g.addColorStop(0, `rgba(${tone},${tone + 2},${tone + 5},0.28)`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // Subtle paved slab tar-seam lines
+  ctx.fillStyle = 'rgba(10,12,15,0.62)';
+  ctx.fillRect(0, size / 2 - 2, size, 4);
+  ctx.fillRect(size / 2 - 2, 0, 4, size);
+
+  // Branching jagged frost/impact cracks across the asphalt
+  ctx.strokeStyle = 'rgba(8,10,12,0.82)';
+  for (let c = 0; c < 11; c++) {
+    let cx = rand() * size;
+    let cy = rand() * size;
+    ctx.lineWidth = 1.1 + rand() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    const segs = 6 + Math.floor(rand() * 7);
+    for (let s = 0; s < segs; s++) {
+      cx += (rand() - 0.5) * 38;
+      cy += (rand() - 0.5) * 38;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+  }
+
+  // Coarse mineral gravel aggregate speckles
+  addSpeckleNoise(ctx, size, size, rand, 11000, 1, 2.5, 0.16, 0.34);
+  return finalizeTexture(canvas, true);
+}
+
 export function createTextureLibrary(): TextureLibrary {
   return {
     concrete: buildConcreteTexture(),
@@ -687,6 +816,8 @@ export function createTextureLibrary(): TextureLibrary {
     wood: buildWoodTexture(),
     crate: buildCrateTexture(),
     sandbag: buildSandbagTexture(),
+    labTile: buildLabTileTexture(),
+    asphalt: buildAsphaltTexture(),
     papCamo: buildPapCamoTexture(),
     bloodDecal: buildBloodDecalTexture(),
   };
@@ -748,6 +879,23 @@ function drawChalkWeaponSilhouette(
     ctx.lineTo(192, 126);
     ctx.lineTo(106, 134);
     ctx.closePath();
+  } else if (key.includes('PPSH')) {
+    // Iconic WWII PPSh-41 SMG with perforated barrel shroud & 71-round drum magazine
+    ctx.moveTo(86, 134);
+    ctx.lineTo(164, 112);
+    ctx.lineTo(290, 108);
+    ctx.lineTo(422, 108);
+    ctx.lineTo(422, 120);
+    ctx.lineTo(314, 122);
+    ctx.lineTo(298, 128);
+    ctx.lineTo(246, 128);
+    ctx.lineTo(206, 134);
+    ctx.lineTo(168, 138);
+    ctx.lineTo(94, 160);
+    ctx.closePath();
+    // Circular 71-round drum magazine under receiver
+    ctx.moveTo(306, 152);
+    ctx.arc(274, 152, 32, 0, Math.PI * 2);
   } else if (key.includes('AK') || key.includes('STG')) {
     // Assault rifle / carbine with curved banana magazine
     ctx.moveTo(84, 132);
@@ -862,6 +1010,64 @@ export function createWallChalkTexture(
   return finalizeTexture(canvas, false);
 }
 
+export interface PerkFallbackSignSpec {
+  title: string;
+  subtitle: string;
+  bgHex: string;
+  accentHex: string;
+}
+
+export const PERK_FALLBACK_SIGNS: Record<PerkId, PerkFallbackSignSpec> = {
+  quick_revive: {
+    title: 'QUICK REVIVE',
+    subtitle: 'SELF-REVIVE - 500',
+    bgHex: '#0d4e78',
+    accentHex: '#46dcff',
+  },
+  juggernog: {
+    title: 'JUGGERNOG',
+    subtitle: 'MAX HEALTH - 2500',
+    bgHex: '#7d1118',
+    accentHex: '#ff4949',
+  },
+  speed_cola: {
+    title: 'SPEED COLA',
+    subtitle: '2X RELOAD - 3000',
+    bgHex: '#0e5c2c',
+    accentHex: '#3dff88',
+  },
+  double_tap: {
+    title: 'DOUBLE TAP II',
+    subtitle: '2X FIRE & DMG - 2000',
+    bgHex: '#804507',
+    accentHex: '#ffc13b',
+  },
+  stamin_up: {
+    title: 'STAMIN-UP',
+    subtitle: 'SPRINT BOOST - 2000',
+    bgHex: '#8a6206',
+    accentHex: '#ffe64d',
+  },
+  phd_slider: {
+    title: 'PHD SLIDER',
+    subtitle: 'BLAST SLIDE - 2000',
+    bgHex: '#4c1d95',
+    accentHex: '#d8b4fe',
+  },
+  deadshot: {
+    title: 'DEADSHOT DAIQUIRI',
+    subtitle: 'CRIT & RECOIL - 1500',
+    bgHex: '#7c2d12',
+    accentHex: '#fdba74',
+  },
+  mule_kick: {
+    title: 'MULE KICK',
+    subtitle: '3RD WEAPON - 3000',
+    bgHex: '#064e3b',
+    accentHex: '#6ee7b7',
+  },
+};
+
 export function createPerkSignTexture(
   title: string,
   subtitle: string,
@@ -911,9 +1117,9 @@ export function createPerkSignTexture(
   ctx.font = '900 54px Impact, "Arial Black", sans-serif';
   ctx.lineWidth = 8;
   ctx.strokeStyle = 'rgba(10,10,14,0.88)';
-  ctx.strokeText(title.toUpperCase(), w / 2, 102);
+  ctx.strokeText(title.toUpperCase(), w / 2, 102, w - 76);
   ctx.fillStyle = '#fff9eb';
-  ctx.fillText(title.toUpperCase(), w / 2, 102);
+  ctx.fillText(title.toUpperCase(), w / 2, 102, w - 76);
 
   // Ribbon plate for subtitle
   ctx.fillStyle = 'rgba(12,14,18,0.82)';
@@ -924,7 +1130,7 @@ export function createPerkSignTexture(
 
   ctx.font = 'bold 26px "Courier New", monospace';
   ctx.fillStyle = '#fff4d2';
-  ctx.fillText(subtitle.toUpperCase(), w / 2, 179);
+  ctx.fillText(subtitle.toUpperCase(), w / 2, 179, w - 140);
   ctx.restore();
 
   // Subtle retro glass sheen lines
@@ -934,6 +1140,11 @@ export function createPerkSignTexture(
   }
 
   return finalizeTexture(canvas, false);
+}
+
+export function createPerkFallbackSignTexture(perkId: PerkId): THREE.CanvasTexture {
+  const spec = PERK_FALLBACK_SIGNS[perkId];
+  return createPerkSignTexture(spec.title, spec.subtitle, spec.bgHex, spec.accentHex);
 }
 
 export function createDoorSignTexture(
@@ -996,11 +1207,155 @@ export function createDoorSignTexture(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f2f5f8';
   ctx.font = 'bold 30px "Courier New", monospace';
-  ctx.fillText(title.toUpperCase(), w / 2, 98);
+  ctx.fillText(title.toUpperCase(), w / 2, 98, w - 72);
 
   ctx.fillStyle = '#ffcb3d';
   ctx.font = '900 42px Impact, "Arial Black", sans-serif';
-  ctx.fillText(`UNLOCK // ${cost} PTS`, w / 2, 162);
+  ctx.fillText(`UNLOCK - ${cost} PTS`, w / 2, 162, w - 72);
+
+  return finalizeTexture(canvas, false);
+}
+
+/** Crisp yellow-and-black industrial stencil sign for crouch/slide maintenance vents. */
+export function createVentSignTexture(label = 'DUCK / SLIDE'): THREE.CanvasTexture {
+  const w = 512;
+  const h = 160;
+  const { canvas, ctx } = makeCanvas(w, h);
+  if (!ctx) return finalizeTexture(canvas, false);
+
+  // Heavy industrial matte steel plate
+  ctx.fillStyle = '#15181c';
+  ctx.fillRect(0, 0, w, h);
+
+  const drawChevrons = (yStart: number, bandH: number) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yStart, w, bandH);
+    ctx.clip();
+    ctx.fillStyle = '#f2b705';
+    ctx.fillRect(0, yStart, w, bandH);
+    ctx.fillStyle = '#111316';
+    for (let x = -bandH; x < w + bandH; x += 40) {
+      ctx.beginPath();
+      ctx.moveTo(x, yStart + bandH);
+      ctx.lineTo(x + 20, yStart + bandH);
+      ctx.lineTo(x + 20 + bandH, yStart);
+      ctx.lineTo(x + bandH, yStart);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  drawChevrons(0, 24);
+  drawChevrons(h - 24, 24);
+
+  // Inner border & industrial corner rivets
+  ctx.strokeStyle = '#f2b705';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(10, 30, w - 20, h - 60);
+
+  ctx.fillStyle = '#8b95a1';
+  for (const [rx, ry] of [
+    [22, 42],
+    [w - 22, 42],
+    [22, h - 42],
+    [w - 22, h - 42],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Stenciled DUCK / SLIDE warning + low-clearance subtext
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd22e';
+  ctx.font = '900 46px Impact, "Arial Black", sans-serif';
+  ctx.fillText(label.toUpperCase(), w / 2, 74, w - 84);
+
+  ctx.fillStyle = '#dce3ea';
+  ctx.font = 'bold 18px "Courier New", monospace';
+  ctx.fillText('LOW CLEARANCE 1.45M - MAINTENANCE DUCT', w / 2, 114, w - 84);
+
+  return finalizeTexture(canvas, false);
+}
+
+/** Seamless yellow-and-black industrial hazard chevron texture for vent surrounds & trim. */
+export function createHazardStripeTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size, size);
+  if (!ctx) return finalizeTexture(canvas, true);
+  const rand = mulberry32(909012);
+
+  ctx.fillStyle = '#e8ac14';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.fillStyle = '#14171a';
+  const step = 64;
+  for (let x = -size; x < size * 2; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, size);
+    ctx.lineTo(x + step * 0.5, size);
+    ctx.lineTo(x + step * 0.5 + size, 0);
+    ctx.lineTo(x + size, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  addSpeckleNoise(ctx, size, size, rand, 1200, 1, 2.2, 0.08, 0.24);
+  return finalizeTexture(canvas, true);
+}
+
+/** Weathered military helipad landing circle & H stencil decal for Reactor Yard. */
+export function createHelipadMarkTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size, size);
+  if (!ctx) return finalizeTexture(canvas, false);
+  const rand = mulberry32(353511);
+
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Outer dashed safety ring
+  ctx.save();
+  ctx.strokeStyle = 'rgba(226,184,56,0.52)';
+  ctx.lineWidth = 14;
+  ctx.setLineDash([36, 22]);
+  ctx.beginPath();
+  ctx.arc(cx, cy, 224, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Inner solid circle
+  ctx.strokeStyle = 'rgba(220,224,228,0.44)';
+  ctx.lineWidth = 16;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 178, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Bold weathered "H" landing pad emblem
+  ctx.fillStyle = 'rgba(226,184,56,0.5)';
+  ctx.fillRect(cx - 78, cy - 96, 34, 192);
+  ctx.fillRect(cx + 44, cy - 96, 34, 192);
+  ctx.fillRect(cx - 48, cy - 18, 96, 36);
+  ctx.restore();
+
+  // Grime & scorch wear over paint
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 10 + rand() * 34;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, `rgba(0,0,0,${(0.18 + rand() * 0.35).toFixed(2)})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.globalCompositeOperation = 'source-over';
 
   return finalizeTexture(canvas, false);
 }

@@ -10,7 +10,12 @@ import {
   extractSensors,
   hasHeadLineOfSight3D,
 } from '../src/ai/Sensors';
-import { getBunkerNavTables, routeToTarget, NUM_NAV_NODES } from '../src/ai/bunkerNavGraph';
+import {
+  DOOR_MASK_BITS,
+  getBunkerNavTables,
+  routeToTarget,
+  NUM_NAV_NODES,
+} from '../src/ai/bunkerNavGraph';
 import { TRAINED_BRAINS } from '../src/ai/trainedBrains';
 import { evaluateBrain } from '../src/ai/HeadlessSim';
 import { MAP_DATA } from '../src/config/mapData';
@@ -84,13 +89,13 @@ describe('Project Lazarus v2 — GRU Policy, 64-Dim Sensors & Bunker Nav Graph',
     }
   });
 
-  it('routes objectives through open bunker doors via 38-node nav graph instead of straight through walls', () => {
+  it('routes objectives through open bunker doors via 58-node 6-sector nav graph instead of straight through walls', () => {
     const tables = getBunkerNavTables();
-    expect(tables.dist[15].length).toBe(NUM_NAV_NODES * NUM_NAV_NODES);
-    // All 38 nodes reachable when all 4 doors open (mask = 15)
+    expect(tables.dist[DOOR_MASK_BITS].length).toBe(NUM_NAV_NODES * NUM_NAV_NODES);
+    // All 58 nodes reachable when all 6 doors open (mask = DOOR_MASK_BITS = 63)
     for (let i = 0; i < NUM_NAV_NODES; i++) {
       for (let j = 0; j < NUM_NAV_NODES; j++) {
-        expect(tables.dist[15][i * NUM_NAV_NODES + j]).toBeLessThan(200);
+        expect(tables.dist[DOOR_MASK_BITS][i * NUM_NAV_NODES + j]).toBeLessThan(200);
       }
     }
 

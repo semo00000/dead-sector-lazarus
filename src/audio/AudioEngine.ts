@@ -1,4 +1,5 @@
 import type {
+  AmmoModId,
   IAudioEngine,
   PerkId,
   PowerUpType,
@@ -143,6 +144,88 @@ export class AudioEngine implements IAudioEngine {
         break;
       }
 
+      case 'wonder_ray_burst': {
+        // Crisp razor-tight high-energy laser zap designed for rapid 3-round Mark II bursts
+        const dur = 0.12;
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        const fStart = (upgraded ? 2350 : 2050) * jitter;
+        osc.frequency.setValueAtTime(fStart, t);
+        osc.frequency.exponentialRampToValueAtTime(340, t + dur);
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.value = 5.5;
+        bp.frequency.setValueAtTime(3600 * jitter, t);
+        bp.frequency.exponentialRampToValueAtTime(680, t + dur);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.42, t + 0.005);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        osc.connect(bp);
+        bp.connect(gain);
+        this.connectToBus(gain, 0.16);
+        osc.start(t);
+        osc.stop(t + dur + 0.02);
+
+        this.toneSweep(t, 0.08, 'sine', 640 * jitter, 145, 0.3, false, 0.1);
+        this.noiseBurst(t, 0.024, 'highpass', 3800, 1.4, 0.24, this.crackNoise, 0.08);
+        break;
+      }
+
+      case 'wonder_waffle': {
+        // Group 935 Wunderwaffe DG-2: fierce Tesla coil crack + sizzling arc + high-voltage hum
+        this.noiseBurst(t, 0.075, 'highpass', 2800 * jitter, 1.1, 0.62, this.crackNoise, 0.35);
+        this.sweptNoise(t, 0.38, 'bandpass', 4600 * jitter, 920, 2.2, 0.48, this.crackNoise, 0.35);
+        this.toneSweep(t, 0.28, 'sine', 165 * jitter, 42, 0.62, true, 0.3);
+
+        // High-voltage 120Hz/240Hz buzzing Tesla coil hum with crackling FM modulation
+        const dur = 0.44;
+        const hum1 = ctx.createOscillator();
+        const hum2 = ctx.createOscillator();
+        hum1.type = 'sawtooth';
+        hum2.type = 'square';
+        hum1.frequency.setValueAtTime(120 * jitter, t);
+        hum1.frequency.exponentialRampToValueAtTime(86, t + dur);
+        hum2.frequency.setValueAtTime(244 * jitter, t);
+        hum2.frequency.exponentialRampToValueAtTime(170, t + dur);
+
+        const fmLfo = ctx.createOscillator();
+        const fmGain = ctx.createGain();
+        fmLfo.frequency.value = upgraded ? 92 : 74;
+        fmGain.gain.value = 58;
+        fmLfo.connect(fmGain);
+        fmGain.connect(hum2.frequency);
+
+        const shaper = this.createShaper(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.value = 2.8;
+        bp.frequency.setValueAtTime(2200, t);
+        bp.frequency.exponentialRampToValueAtTime(520, t + dur);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.36, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        hum1.connect(shaper);
+        hum2.connect(shaper);
+        shaper.connect(bp);
+        bp.connect(gain);
+        this.connectToBus(gain, 0.36);
+
+        hum1.start(t);
+        hum2.start(t);
+        fmLfo.start(t);
+        hum1.stop(t + dur + 0.02);
+        hum2.stop(t + dur + 0.02);
+        fmLfo.stop(t + dur + 0.02);
+        break;
+      }
+
       case 'wonder_thunder': {
         // Colossal sub-bass air-cannon shockwave boom + pressurized pneumatic hiss
         this.toneSweep(t, 0.68, 'sine', 96 * jitter, 20, 0.95, true, 0.55);
@@ -155,7 +238,13 @@ export class AudioEngine implements IAudioEngine {
     }
 
     if (upgraded) {
-      this.playPackAPunchChirp(t, weaponClass === 'wonder_ray' ? 1.15 : 1.0);
+      const chirpBoost =
+        weaponClass === 'wonder_ray' || weaponClass === 'wonder_waffle'
+          ? 1.15
+          : weaponClass === 'wonder_ray_burst'
+            ? 0.75
+            : 1.0;
+      this.playPackAPunchChirp(t, chirpBoost);
     }
   }
 
@@ -244,6 +333,247 @@ export class AudioEngine implements IAudioEngine {
     this.noiseBurst(t + 0.34, 0.22, 'bandpass', 750, 1.6, 0.16, this.crackNoise, 0.2);
   }
 
+  public playSlide(): void {
+    const ctx = this.readyContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime;
+
+    // Initial knee-pad floor impact thud + gritty concrete floor-scrape swoosh (~0.35s)
+    this.toneSweep(t, 0.09, 'triangle', 120, 44, 0.26, false, 0.06);
+    this.sweptNoise(t, 0.36, 'bandpass', 1850, 460, 1.35, 0.34, this.pinkNoise, 0.12);
+    this.sweptNoise(t + 0.02, 0.32, 'bandpass', 2700, 820, 1.9, 0.2, this.whiteNoise, 0.08);
+    this.noiseBurst(t + 0.03, 0.14, 'highpass', 3200, 1.2, 0.1, this.crackNoise, 0.04);
+  }
+
+  public playArmorHit(broken: boolean): void {
+    const ctx = this.readyContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime;
+
+    // Metallic/ceramic armor plate clink
+    this.noiseBurst(t, 0.042, 'bandpass', 2900, 3.2, 0.36, this.crackNoise, 0.08);
+    this.toneSweep(t, 0.095, 'triangle', 1880, 1420, 0.26, false, 0.08);
+    this.toneSweep(t, 0.08, 'sine', 3180, 2650, 0.2, false, 0.06);
+    this.toneSweep(t, 0.07, 'sine', 240, 110, 0.22, false, 0.04);
+
+    if (broken) {
+      // Crisp ceramic/glass plate shatter chime + downward shield-break drop
+      this.noiseBurst(t + 0.015, 0.2, 'highpass', 3800, 1.1, 0.44, this.crackNoise, 0.2);
+      this.playBellNote(t + 0.01, 3729.31, 0.26, 0.22); // Bb7 shard
+      this.playBellNote(t + 0.045, 4698.63, 0.22, 0.18); // D8 shard
+      this.playBellNote(t + 0.08, 2959.96, 0.32, 0.2); // F#7 shard
+      this.playBellNote(t + 0.12, 2217.46, 0.34, 0.16); // C#7 shard
+      this.toneSweep(t + 0.02, 0.28, 'sawtooth', 620, 155, 0.24, true, 0.16);
+    }
+  }
+
+  public playAmmoMod(mod: Exclude<AmmoModId, 'none'>): void {
+    const ctx = this.readyContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime;
+
+    switch (mod) {
+      case 'dead_wire': {
+        // High-voltage crackling electric arc zap
+        this.noiseBurst(t, 0.07, 'highpass', 3200, 1.5, 0.44, this.crackNoise, 0.18);
+        this.sweptNoise(t, 0.24, 'bandpass', 4200, 950, 2.8, 0.36, this.crackNoise, 0.2);
+        this.toneSweep(t, 0.18, 'sawtooth', 1650, 240, 0.26, true, 0.18);
+        this.toneSweep(t + 0.04, 0.16, 'square', 880, 190, 0.18, true, 0.15);
+        break;
+      }
+
+      case 'cryofreeze': {
+        // Shimmering crystalline ice chime + frosty wind hiss
+        this.sweptNoise(t, 0.34, 'highpass', 5200, 2200, 1.4, 0.24, this.whiteNoise, 0.24);
+        this.playBellNote(t, 2637.02, 0.38, 0.22); // E7
+        this.playBellNote(t + 0.04, 3135.96, 0.42, 0.2); // G7
+        this.playBellNote(t + 0.085, 3951.07, 0.48, 0.22); // B7
+        this.playBellNote(t + 0.13, 5274.04, 0.4, 0.14); // E8
+        break;
+      }
+
+      case 'napalm_burst': {
+        // Fiery pressurized ignition whoosh + crackling embers
+        this.toneSweep(t, 0.28, 'sine', 160, 42, 0.52, true, 0.22);
+        this.sweptNoise(t, 0.42, 'bandpass', 420, 1650, 1.1, 0.46, this.pinkNoise, 0.26);
+        this.sweptNoise(t + 0.12, 0.36, 'lowpass', 1800, 280, 0.9, 0.32, this.pinkNoise, 0.22);
+        this.noiseBurst(t + 0.06, 0.18, 'highpass', 2600, 1.6, 0.22, this.crackNoise, 0.12);
+        break;
+      }
+
+      case 'shatter_blast': {
+        // Heavy armor-shattering bass crack + concussive shockwave
+        this.toneSweep(t, 0.38, 'sine', 138, 24, 0.8, true, 0.35);
+        this.toneSweep(t, 0.2, 'sawtooth', 260, 48, 0.34, true, 0.24);
+        this.noiseBurst(t, 0.11, 'bandpass', 1850, 1.4, 0.54, this.crackNoise, 0.28);
+        this.playBellNote(t + 0.02, 1760, 0.28, 0.2);
+        this.playBellNote(t + 0.055, 2489.02, 0.26, 0.16);
+        break;
+      }
+    }
+  }
+
+  public playMonkeyBomb(stage: 'throw' | 'jingle' | 'detonate'): void {
+    const ctx = this.readyContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime;
+
+    if (stage === 'throw') {
+      // Toy wind-up click + toss whoosh
+      this.noiseBurst(t, 0.022, 'bandpass', 3100, 4.0, 0.22, this.crackNoise, 0.04);
+      this.sweptNoise(t + 0.02, 0.16, 'bandpass', 1500, 480, 1.6, 0.3, this.whiteNoise, 0.08);
+      this.toneSweep(t + 0.02, 0.12, 'triangle', 420, 180, 0.14, false, 0.04);
+      return;
+    }
+
+    if (stage === 'jingle') {
+      // Creepy carnival music-box melody + rhythmic brass cymbal claps!
+      const notes = [
+        { f: 1046.5, dt: 0.0 }, // C6
+        { f: 1318.51, dt: 0.2 }, // E6
+        { f: 1567.98, dt: 0.4 }, // G6
+        { f: 1479.98, dt: 0.6 }, // F#6 (unsettling twist)
+        { f: 1318.51, dt: 0.8 }, // E6
+        { f: 1046.5, dt: 1.0 }, // C6
+        { f: 1567.98, dt: 1.2 }, // G6
+        { f: 2093.0, dt: 1.42 }, // C7
+      ];
+      for (const n of notes) {
+        const detune = 0.994 + Math.random() * 0.012;
+        this.playBellNote(t + n.dt, n.f * detune, 0.36, 0.18);
+      }
+      // Sharp metallic cymbal claps on beats
+      const claps = [0.18, 0.58, 0.98, 1.38];
+      for (const dt of claps) {
+        this.noiseBurst(t + dt, 0.12, 'highpass', 5800, 1.2, 0.28, this.whiteNoise, 0.18);
+        this.noiseBurst(t + dt, 0.06, 'bandpass', 7400, 3.2, 0.24, this.crackNoise, 0.14);
+        this.playBellNote(t + dt, 3520, 0.14, 0.1);
+      }
+      return;
+    }
+
+    // 'detonate': massive deep bunker-shaking detonation boom + cymbal aftermath
+    this.toneSweep(t, 0.96, 'sine', 102, 18, 0.98, true, 0.65);
+    this.toneSweep(t, 0.56, 'sawtooth', 72, 22, 0.48, true, 0.5);
+    this.sweptNoise(t, 1.2, 'lowpass', 1600, 75, 0.8, 0.86, this.pinkNoise, 0.7);
+    this.noiseBurst(t, 0.14, 'highpass', 1600, 0.9, 0.52, this.crackNoise, 0.4);
+    this.noiseBurst(t + 0.08, 0.22, 'highpass', 5400, 1.4, 0.22, this.whiteNoise, 0.25);
+  }
+
+  public playBossCue(
+    kind: 'spawn' | 'flamethrower' | 'jetpack' | 'beam' | 'charge' | 'stagger' | 'defeated'
+  ): void {
+    const ctx = this.readyContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime;
+
+    switch (kind) {
+      case 'spawn': {
+        // Ominous industrial klaxon brass horn (two heavy low blasts + siren drop)
+        for (let i = 0; i < 2; i++) {
+          const s = t + i * 0.58;
+          this.playFilteredNote(s, 0.48, 'sawtooth', 92.5, 980, 0.34, 0.45); // F#2
+          this.playFilteredNote(s, 0.48, 'sawtooth', 130.81, 1150, 0.28, 0.45); // C3 tritone
+          this.playFilteredNote(s, 0.48, 'square', 65.41, 480, 0.22, 0.4); // C2 sub brass
+        }
+        this.toneSweep(t + 0.05, 0.95, 'sawtooth', 340, 210, 0.16, true, 0.42);
+        this.toneSweep(t, 0.45, 'sine', 85, 28, 0.55, true, 0.35);
+        break;
+      }
+
+      case 'flamethrower': {
+        // Pressurized ignition pop + roaring turbulent propane flame jet
+        this.toneSweep(t, 0.14, 'sine', 175, 48, 0.48, true, 0.18);
+        this.sweptNoise(t, 0.58, 'bandpass', 420, 1280, 0.95, 0.54, this.pinkNoise, 0.28);
+        this.sweptNoise(t + 0.04, 0.52, 'highpass', 2200, 950, 1.0, 0.26, this.whiteNoise, 0.16);
+        this.noiseBurst(t, 0.065, 'bandpass', 1650, 1.5, 0.34, this.crackNoise, 0.12);
+        break;
+      }
+
+      case 'jetpack': {
+        // Rising turbine jet thruster whine + heavy exhaust roar
+        this.toneSweep(t, 0.65, 'sawtooth', 210, 1340, 0.26, true, 0.28);
+        this.toneSweep(t + 0.04, 0.6, 'triangle', 420, 2100, 0.16, false, 0.22);
+        this.sweptNoise(t, 0.68, 'bandpass', 540, 2400, 1.1, 0.48, this.pinkNoise, 0.32);
+        this.sweptNoise(t + 0.05, 0.6, 'lowpass', 950, 240, 0.9, 0.38, this.whiteNoise, 0.26);
+        break;
+      }
+
+      case 'beam': {
+        // High-voltage Tesla capacitor charge whine snapping into fierce arc zap
+        this.toneSweep(t, 0.26, 'sawtooth', 320, 1980, 0.26, false, 0.22);
+        this.toneSweep(t, 0.26, 'sine', 640, 2900, 0.16, false, 0.2);
+        // Arc discharge snap at t + 0.24s
+        const zap = t + 0.24;
+        this.noiseBurst(zap, 0.12, 'highpass', 2800, 1.2, 0.56, this.crackNoise, 0.32);
+        this.sweptNoise(zap, 0.42, 'bandpass', 4200, 780, 2.5, 0.44, this.crackNoise, 0.32);
+        this.toneSweep(zap, 0.36, 'sawtooth', 160, 52, 0.46, true, 0.28);
+        break;
+      }
+
+      case 'charge': {
+        // Deep guttural monstrous/mechanical boss charge roar + heavy foot stomp
+        const dur = 0.78;
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        osc1.type = 'sawtooth';
+        osc2.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(76, t);
+        osc1.frequency.exponentialRampToValueAtTime(38, t + dur);
+        osc2.frequency.setValueAtTime(81, t);
+        osc2.frequency.exponentialRampToValueAtTime(35, t + dur);
+
+        const shaper = this.createShaper(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.value = 2.8;
+        bp.frequency.setValueAtTime(280, t);
+        bp.frequency.linearRampToValueAtTime(680, t + 0.22);
+        bp.frequency.exponentialRampToValueAtTime(190, t + dur);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.52, t + 0.06);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        osc1.connect(shaper);
+        osc2.connect(shaper);
+        shaper.connect(bp);
+        bp.connect(gain);
+        this.connectToBus(gain, 0.45);
+
+        osc1.start(t);
+        osc2.start(t);
+        osc1.stop(t + dur + 0.02);
+        osc2.stop(t + dur + 0.02);
+        this.toneSweep(t, 0.32, 'sine', 96, 26, 0.65, true, 0.32);
+        break;
+      }
+
+      case 'stagger': {
+        // Metallic armor faceplate crunch + servo short-circuit power-down whine
+        this.noiseBurst(t, 0.11, 'bandpass', 2100, 1.8, 0.56, this.crackNoise, 0.26);
+        this.toneSweep(t, 0.18, 'triangle', 480, 110, 0.48, true, 0.22);
+        this.playBellNote(t, 1320, 0.28, 0.24);
+        this.toneSweep(t + 0.06, 0.46, 'sawtooth', 960, 170, 0.24, true, 0.24);
+        break;
+      }
+
+      case 'defeated': {
+        // Triumphant low-brass victory chord (D major power fanfare) + bright bell shimmer
+        const chord = [73.42, 110.0, 146.83, 185.0, 220.0]; // D2 A2 D3 F#3 A3
+        chord.forEach((freq, idx) => {
+          this.playSwellDrone(t + idx * 0.03, 1.85, 'sawtooth', freq, 1450, 0.16);
+        });
+        this.playBellNote(t + 0.08, 587.33, 1.15, 0.2); // D5
+        this.playBellNote(t + 0.18, 739.99, 1.2, 0.18); // F#5
+        this.playBellNote(t + 0.28, 880.0, 1.35, 0.2); // A5
+        this.playBellNote(t + 0.42, 1174.66, 1.5, 0.22); // D6
+        break;
+      }
+    }
+  }
+
   // ============================================================================
   // Zombies & Player
   // ============================================================================
@@ -289,13 +619,16 @@ export class AudioEngine implements IAudioEngine {
       return;
     }
 
-    if (kind === 'brute') {
-      // Deep resonant armored juggernaut roar
-      const dur = 0.72;
+    if (kind === 'brute' || kind === 'panzer_soldat' || kind === 'tesla_abomination') {
+      // Deep resonant armored juggernaut / boss roar (with electric buzz for Tesla Abomination)
+      const dur = kind === 'brute' ? 0.72 : 0.82;
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
       osc1.type = 'sawtooth';
-      osc2.type = 'sawtooth';
+      osc2.type = kind === 'tesla_abomination' ? 'square' : 'sawtooth';
+      if (kind === 'tesla_abomination') {
+        this.noiseBurst(t, 0.14, 'highpass', 3200, 1.8, 0.22, this.crackNoise, 0.18);
+      }
       osc1.frequency.setValueAtTime(62, t);
       osc1.frequency.exponentialRampToValueAtTime(40, t + dur);
       osc2.frequency.setValueAtTime(65.5, t);
@@ -612,6 +945,62 @@ export class AudioEngine implements IAudioEngine {
         for (const n of notes) {
           this.playFilteredNote(start + n.dt, n.d, 'sawtooth', n.f, 2800, 0.16, 0.14);
           this.playFilteredNote(start + n.dt, n.d, 'triangle', n.f, 3200, 0.14, 0.12);
+        }
+        break;
+      }
+
+      case 'phd_slider': {
+        // Funky retro synth-bass groove + booming sub-drop finale (E3 - G3 - A3 - B3 - D4 - E4)
+        const notes = [
+          { f: 164.81, dt: 0.0, d: 0.16 },
+          { f: 196.0, dt: 0.16, d: 0.14 },
+          { f: 220.0, dt: 0.3, d: 0.14 },
+          { f: 246.94, dt: 0.44, d: 0.18 },
+          { f: 293.66, dt: 0.64, d: 0.16 },
+          { f: 329.63, dt: 0.82, d: 0.42 },
+        ];
+        for (const n of notes) {
+          this.playFilteredNote(start + n.dt, n.d, 'sawtooth', n.f, 1950, 0.22, 0.16);
+          this.playFilteredNote(start + n.dt, n.d, 'square', n.f * 0.5, 820, 0.14, 0.12);
+        }
+        this.toneSweep(start + 0.82, 0.34, 'sine', 130, 34, 0.42, true, 0.2);
+        break;
+      }
+
+      case 'deadshot': {
+        // Hard-rock power-chord guitar riff (E3 - G3 - A3 - Bb3 - A3 - G3 - E3) + sniper crit ping
+        const notes = [
+          { f: 164.81, dt: 0.0, d: 0.18 },
+          { f: 196.0, dt: 0.18, d: 0.14 },
+          { f: 220.0, dt: 0.32, d: 0.14 },
+          { f: 233.08, dt: 0.46, d: 0.16 },
+          { f: 220.0, dt: 0.62, d: 0.14 },
+          { f: 196.0, dt: 0.76, d: 0.14 },
+          { f: 164.81, dt: 0.9, d: 0.4 },
+        ];
+        for (const n of notes) {
+          this.playTwangNote(start + n.dt, n.f, n.d, 0.22);
+          this.playFilteredNote(start + n.dt, n.d, 'sawtooth', n.f * 1.498, 2200, 0.14, 0.14); // Power 5th
+        }
+        this.playBellNote(start + 0.94, 2637.02, 0.32, 0.16); // Crisp headshot dink
+        break;
+      }
+
+      case 'mule_kick': {
+        // Jaunty mariachi / cantina trumpet flourish (C5 - E5 - G5 - E5 - F5 - A5 - G5 - C6)
+        const notes = [
+          { f: 523.25, dt: 0.0, d: 0.11 },
+          { f: 659.25, dt: 0.11, d: 0.11 },
+          { f: 783.99, dt: 0.22, d: 0.14 },
+          { f: 659.25, dt: 0.36, d: 0.1 },
+          { f: 698.46, dt: 0.46, d: 0.12 },
+          { f: 880.0, dt: 0.58, d: 0.14 },
+          { f: 783.99, dt: 0.72, d: 0.14 },
+          { f: 1046.5, dt: 0.88, d: 0.38 },
+        ];
+        for (const n of notes) {
+          this.playFilteredNote(start + n.dt, n.d, 'sawtooth', n.f, 3200, 0.17, 0.16);
+          this.playFilteredNote(start + n.dt, n.d, 'triangle', n.f * 0.5, 1600, 0.12, 0.12);
         }
         break;
       }

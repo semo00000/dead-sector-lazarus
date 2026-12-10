@@ -58,13 +58,24 @@ MAX_CLOSING_VEL_NORM = 8.0
 MAX_ZOMBIES = 24
 MAX_POWERUPS = 4
 
-ZONE_TO_IDX = {"courtyard": 0, "armory": 1, "corridor": 2, "generator": 3}
+ZONE_TO_IDX = {
+    "courtyard": 0,
+    "armory": 1,
+    "corridor": 2,
+    "generator": 3,
+    "reactor_yard": 4,
+    "containment_lab": 5,
+}
+NUM_ZONES = len(ZONE_TO_IDX)
 PERK_BIT = {
     "quick_revive": 1 << 0,
     "juggernog": 1 << 1,
     "speed_cola": 1 << 2,
     "double_tap": 1 << 3,
     "stamin_up": 1 << 4,
+    "phd_slider": 1 << 5,
+    "deadshot": 1 << 6,
+    "mule_kick": 1 << 7,
 }
 
 WEAPON_QUALITY_BASE = {
@@ -76,10 +87,14 @@ WEAPON_QUALITY_BASE = {
     "ak74u": 0.60,
     "stg44": 0.64,
     "l96a1": 0.68,
+    "ppsh41": 0.73,
     "galil": 0.76,
     "rpk": 0.78,
+    "mg42": 0.81,
     "raygun": 0.90,
-    "thundergun": 0.92,
+    "raygun_mk2": 0.93,
+    "thundergun": 0.94,
+    "wunderwaffe": 0.96,
 }
 
 
@@ -159,16 +174,17 @@ class VectorizedZombiesEnv:
         self.door_approach_a = torch.tensor([p[0] for p in ng["doorApproachNodes"]], dtype=torch.long, device=dev)
         self.door_approach_b = torch.tensor([p[1] for p in ng["doorApproachNodes"]], dtype=torch.long, device=dev)
 
-        # Zone-to-nav-node mask [4, 38] for nearest-node-in-zone lookup
-        self.zone_node_mask = torch.zeros((4, self.num_nav_nodes), dtype=torch.bool, device=dev)
-        for z_idx in range(4):
+        # Zone-to-nav-node mask [NUM_ZONES, N] for nearest-node-in-zone lookup
+        self.zone_node_mask = torch.zeros((NUM_ZONES, self.num_nav_nodes), dtype=torch.bool, device=dev)
+        for z_idx in range(NUM_ZONES):
             for n_id in ng["zoneNodeIndices"][z_idx]:
                 self.zone_node_mask[z_idx, n_id] = True
 
-        # Safe random spawn points per zone (all 34 non-door nav nodes!)
-        self.spawn_pts_x = self.nav_x[:34].clone()
-        self.spawn_pts_z = self.nav_z[:34].clone()
-        self.spawn_pts_zone = self.nav_zone[:34].clone()
+        # Safe random spawn points per zone (all non-door nav nodes!)
+        non_door_mask = self.nav_zone >= 0
+        self.spawn_pts_x = self.nav_x[non_door_mask].clone()
+        self.spawn_pts_z = self.nav_z[non_door_mask].clone()
+        self.spawn_pts_zone = self.nav_zone[non_door_mask].clone()
 
         # Door metadata
         self.door_x = torch.tensor([d["x"] for d in doors], dtype=torch.float32, device=dev)
@@ -415,7 +431,7 @@ class VectorizedZombiesEnv:
         self.perks_mask = torch.zeros(B, dtype=torch.long, device=dev)
         self.qr_uses = torch.zeros(B, dtype=torch.long, device=dev)
         self.doors_open = torch.zeros((B, self.num_doors), dtype=torch.bool, device=dev)
-        self.zones_unlocked = torch.zeros((B, 4), dtype=torch.bool, device=dev)
+        self.zones_unlocked = torch.zeros((B, NUM_ZONES), dtype=torch.bool, device=dev)
         self.power_on = torch.zeros(B, dtype=torch.bool, device=dev)
         self.active_box_pad = torch.zeros(B, dtype=torch.long, device=dev)
         self.box_state = torch.zeros(B, dtype=torch.long, device=dev)  # 0=idle, 1=rolling, 2=ready
@@ -741,12 +757,11 @@ class VectorizedZombiesEnv:
             self._spawn_one_zombie_batch(can)
 
     def _compute_unlocked_zones(self, doors_open: torch.Tensor) -> torch.Tensor:
-        """Exact BFS reachability from courtyard across the 4 bunker doors."""
+        """Exact BFS reachability from courtyard across all bunker doors."""
         B = doors_open.shape[0]
-        z = torch.zeros((B, 4), dtype=torch.bool, device=doors_open.device)
+        z = torch.zeros((B, NUM_ZONES), dtype=torch.bool, device=doors_open.device)
         z[:, 0] = True  # courtyard
-        # 3 iterations guarantees transitive reachability across all 4 zones
-        for _ in range(3):
+        for _ in range(NUM_ZONES):
             for di in range(self.num_doors):
                 za = self.door_zA[di]
                 zb = self.door_zB[di]
@@ -758,18 +773,26 @@ class VectorizedZombiesEnv:
         return z
 
     def _door_mask_int(self) -> torch.Tensor:
-        """Returns 4-bit integer door mask [B] matching MAP_DATA.doors bit order."""
+        """Returns 6-bit integer door mask [B] matching MAP_DATA.doors bit order."""
         return (self.doors_open.long() * self.door_bits[None, :]).sum(dim=1)
 
     def _get_zone_idx(self, x: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
         """Matches getZoneAt(x, z) in src/config/mapData.ts 1:1."""
         return torch.where(
-            x < -12.0,
-            torch.ones_like(x, dtype=torch.long),
+            z < -24.0,
+            torch.full_like(x, 4, dtype=torch.long),
             torch.where(
-                x > 12.0,
-                torch.full_like(x, 2, dtype=torch.long),
-                torch.where(z < 2.0, torch.full_like(x, 3, dtype=torch.long), torch.zeros_like(x, dtype=torch.long)),
+                x < -26.0,
+                torch.full_like(x, 5, dtype=torch.long),
+                torch.where(
+                    x < -12.0,
+                    torch.ones_like(x, dtype=torch.long),
+                    torch.where(
+                        x > 12.0,
+                        torch.full_like(x, 2, dtype=torch.long),
+                        torch.where(z < 2.0, torch.full_like(x, 3, dtype=torch.long), torch.zeros_like(x, dtype=torch.long)),
+                    ),
+                ),
             ),
         )
 
@@ -1275,7 +1298,7 @@ class VectorizedZombiesEnv:
             & ((z[:, None] - r) < self.wcol_max_z[None, :])
         )
         blocked_x = hit_x.any(dim=1)
-        nx = torch.where(blocked_x, x, cand_x).clamp(-25.4, 25.4)
+        nx = torch.where(blocked_x, x, cand_x).clamp(-39.4, 25.4)
 
         cand_z = z + dz
         hit_z = (
@@ -1286,7 +1309,7 @@ class VectorizedZombiesEnv:
             & ((cand_z[:, None] - r) < self.wcol_max_z[None, :])
         )
         blocked_z = hit_z.any(dim=1)
-        nz = torch.where(blocked_z, z, cand_z).clamp(-23.4, 21.4)
+        nz = torch.where(blocked_z, z, cand_z).clamp(-45.4, 21.4)
 
         return nx, nz, (blocked_x | blocked_z)
 
@@ -1303,7 +1326,7 @@ class VectorizedZombiesEnv:
             & ((zz[:, :, None] + r) > self.wcol_min_z[None, None, :])
             & ((zz[:, :, None] - r) < self.wcol_max_z[None, None, :])
         )
-        nx = torch.where(hit_x.any(dim=2), zx, cand_x).clamp(-25.4, 25.4)
+        nx = torch.where(hit_x.any(dim=2), zx, cand_x).clamp(-39.4, 25.4)
 
         cand_z = zz + dz
         hit_z = (
@@ -1313,7 +1336,7 @@ class VectorizedZombiesEnv:
             & ((cand_z[:, :, None] + r) > self.wcol_min_z[None, None, :])
             & ((cand_z[:, :, None] - r) < self.wcol_max_z[None, None, :])
         )
-        nz = torch.where(hit_z.any(dim=2), zz, cand_z).clamp(-23.4, 21.4)
+        nz = torch.where(hit_z.any(dim=2), zz, cand_z).clamp(-45.4, 21.4)
         return nx, nz
 
     # ========================================================================
@@ -2058,18 +2081,20 @@ class VectorizedZombiesEnv:
         sx = torch.where(is_dog, sx_hh, sx_std)
         sz = torch.where(is_dog, sz_hh, sz_std)
 
+        mid_hp = 950.0 * torch.pow(torch.full_like(r_f, 1.085), (r_f - 9.0).clamp(min=0.0, max=16.0))
+        late_hp = (3505.0 + (r_f - 25.0).clamp(min=0.0) * 199.5).clamp(max=5500.0)
         base_hp = torch.where(
             self.round_num <= 9,
             150.0 + (r_f - 1.0) * 100.0,
-            950.0 * torch.pow(torch.full_like(r_f, 1.1), (r_f - 9.0).clamp(min=0.0)),
+            torch.where(self.round_num <= 25, mid_hp, late_hp),
         )
-        z_hp_new = torch.where(is_dog, (base_hp * 0.48).clamp(min=120.0), torch.where(is_brute, base_hp * 2.5, base_hp))
+        z_hp_new = torch.where(is_dog, (base_hp * 0.48).clamp(min=120.0), torch.where(is_brute, base_hp * 2.1, base_hp))
 
-        # Authentic ZombieManager.ts archetype speed distribution
+        # Authentic ZombieManager.ts v2.0 archetype speed distribution
         roll = torch.rand(B, device=dev)
         walker_spd = 1.65 + torch.rand(B, device=dev) * 0.40
         runner_spd = 2.75 + torch.rand(B, device=dev) * 0.45
-        sprinter_spd = 3.95 + torch.rand(B, device=dev) * 0.55
+        sprinter_spd = 3.65 + torch.rand(B, device=dev) * 0.48
         std_spd = torch.where(
             self.round_num <= 1, walker_spd,
             torch.where(

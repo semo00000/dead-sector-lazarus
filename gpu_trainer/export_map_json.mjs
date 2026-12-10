@@ -61,11 +61,17 @@ for (const pm of MAP_DATA.perkMachines) {
 for (const pad of MAP_DATA.mysteryBoxPads) {
   walls.push(makeRotatedAABB(pad.x, pad.z, 2.35, 0.95, 1.05, pad.rotationY, 'mystery_box_' + pad.id, pad.zone, true));
 }
+for (const bench of MAP_DATA.armorBenches) {
+  walls.push(makeRotatedAABB(bench.x, bench.z, 1.45, 1.55, 0.95, bench.rotationY, 'armor_bench_' + bench.id, bench.zone, true));
+}
+for (const cache of MAP_DATA.ammoCaches) {
+  walls.push(makeRotatedAABB(cache.x, cache.z, 1.35, 0.9, 0.85, cache.rotationY, 'ammo_cache_' + cache.id, cache.zone, true));
+}
 walls.push(makeRotatedAABB(MAP_DATA.powerSwitch.x, MAP_DATA.powerSwitch.z, 1.0, 2.2, 0.65, MAP_DATA.powerSwitch.rotationY, 'power_switch', MAP_DATA.powerSwitch.zone, true));
 walls.push(makeRotatedAABB(MAP_DATA.packAPunch.x, MAP_DATA.packAPunch.z, 2.24, 2.8, 1.24, MAP_DATA.packAPunch.rotationY, 'pack_a_punch', MAP_DATA.packAPunch.zone, true));
 for (let i = 0; i < MAP_DATA.lights.length; i++) {
   const ld = MAP_DATA.lights[i];
-  if (ld.mode === 'fire') {
+  if (ld.mode === 'fire' && ld.zone === 'courtyard') {
     walls.push({
       id: 'fire_barrel_' + i,
       minX: ld.x - 0.38,
@@ -96,16 +102,17 @@ const doors = MAP_DATA.doors.map((d) => ({
 }));
 
 const navGraph = serializeNavGraphForExport();
+const allOpenMask = (1 << doors.length) - 1;
 
-// Sanity check full connectivity when all 4 doors open (mask = 15)
+// Sanity check full connectivity when all doors are open
 let unreachablePairs = 0;
 for (let i = 0; i < navGraph.nodes.length; i++) {
   for (let j = 0; j < navGraph.nodes.length; j++) {
-    if (navGraph.dist[15][i][j] >= 1e5) unreachablePairs++;
+    if (navGraph.dist[allOpenMask][i][j] >= 1e5) unreachablePairs++;
   }
 }
 if (unreachablePairs > 0) {
-  throw new Error('NavGraph mask=15 has ' + unreachablePairs + ' unreachable node pairs!');
+  throw new Error('NavGraph mask=' + allOpenMask + ' has ' + unreachablePairs + ' unreachable node pairs!');
 }
 
 const payload = {
@@ -119,6 +126,8 @@ const payload = {
   wallBuys: MAP_DATA.wallBuys,
   perkMachines: MAP_DATA.perkMachines,
   mysteryBoxPads: MAP_DATA.mysteryBoxPads,
+  armorBenches: MAP_DATA.armorBenches,
+  ammoCaches: MAP_DATA.ammoCaches,
   powerSwitch: MAP_DATA.powerSwitch,
   packAPunch: MAP_DATA.packAPunch,
   hellhoundSpawns: MAP_DATA.hellhoundSpawns,
@@ -135,7 +144,7 @@ console.log(
   doors.length, 'doors,',
   MAP_DATA.barriers.length, 'barriers,',
   Object.keys(WEAPONS).length, 'weapons,',
-  navGraph.nodes.length, 'nav nodes (100% connected on mask=15)'
+  navGraph.nodes.length, 'nav nodes (100% connected on mask=' + allOpenMask + ')'
 );
 `;
 

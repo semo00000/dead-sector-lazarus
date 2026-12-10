@@ -50,10 +50,14 @@ export const WEAPON_QUALITY_BASE: Record<WeaponId, number> = {
   ak74u: 0.60,
   stg44: 0.64,
   l96a1: 0.68,
+  ppsh41: 0.73,
   galil: 0.76,
   rpk: 0.78,
+  mg42: 0.81,
   raygun: 0.90,
-  thundergun: 0.92,
+  raygun_mk2: 0.93,
+  thundergun: 0.94,
+  wunderwaffe: 0.96,
 };
 
 // Zero-GC scratch buffers for Top-3 zombie selection & objective routing

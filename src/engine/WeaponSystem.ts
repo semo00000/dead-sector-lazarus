@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
+  getWeaponChainTargets,
   getWeaponDamage,
   getWeaponMagSize,
+  getWeaponPapTier,
   getWeaponPenetration,
   getWeaponRpm,
   getWeaponSplash,
@@ -10,6 +12,7 @@ import {
 import { cloneModelWithUniqueMaterials, type LoadedAssets } from './AssetLoader';
 import type {
   AABB,
+  AmmoModId,
   PlayerState,
   WeaponId,
   WeaponInstance,
@@ -25,13 +28,24 @@ export interface WeaponFireEvent {
   penetration: number;
   range: number;
   isWonderRay: boolean;
+  isRayGunMk2: boolean;
   isThundergun: boolean;
+  isWunderwaffe: boolean;
+  chainTargets: number;
+  ammoMod: AmmoModId;
+  papTier: 0 | 1 | 2 | 3;
   splash: { radius: number; damage: number } | null;
   knockbackForce: number;
   muzzleWorldPos: THREE.Vector3;
 }
 
 export interface GrenadeDetonationEvent {
+  position: THREE.Vector3;
+  radius: number;
+  damage: number;
+}
+
+export interface MonkeyBombDetonationEvent {
   position: THREE.Vector3;
   radius: number;
   damage: number;
@@ -80,14 +94,18 @@ const GLB_WEAPON_TUNING: Record<WeaponId, GlbWeaponTuning> = {
   m14: { scale: 1.05, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.049, -0.26], flashSize: 0.085 },
   olympia: { scale: 1.05, hipPos: [0.19, -0.16, -0.35], adsPos: [0, -0.051, -0.27], flashSize: 0.115 },
   mp40: { scale: 1.08, hipPos: [0.18, -0.15, -0.33], adsPos: [0, -0.052, -0.26], flashSize: 0.075 },
-  stakeout: { scale: 1.06, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.050, -0.26], flashSize: 0.125 },
+  stakeout: { scale: 1.06, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.05, -0.26], flashSize: 0.125 },
   ak74u: { scale: 1.08, hipPos: [0.19, -0.16, -0.32], adsPos: [0, -0.051, -0.25], flashSize: 0.085 },
   stg44: { scale: 1.05, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.053, -0.26], flashSize: 0.09 },
+  ppsh41: { scale: 1.06, hipPos: [0.19, -0.16, -0.33], adsPos: [0, -0.052, -0.26], flashSize: 0.085 },
   rpk: { scale: 1.05, hipPos: [0.21, -0.17, -0.35], adsPos: [0, -0.048, -0.27], flashSize: 0.105 },
+  mg42: { scale: 1.04, hipPos: [0.22, -0.175, -0.36], adsPos: [0, -0.05, -0.27], flashSize: 0.115 },
   galil: { scale: 1.05, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.064, -0.24], flashSize: 0.09 },
   l96a1: { scale: 1.02, hipPos: [0.21, -0.17, -0.36], adsPos: [0, -0.0765, -0.21], flashSize: 0.125 },
   raygun: { scale: 1.18, hipPos: [0.18, -0.16, -0.33], adsPos: [0, -0.071, -0.26], flashSize: 0.115 },
-  thundergun: { scale: 1.08, hipPos: [0.22, -0.145, -0.35], adsPos: [0.05, -0.10, -0.30], flashSize: 0.18 },
+  raygun_mk2: { scale: 1.12, hipPos: [0.19, -0.16, -0.34], adsPos: [0, -0.068, -0.26], flashSize: 0.105 },
+  thundergun: { scale: 1.08, hipPos: [0.22, -0.145, -0.35], adsPos: [0.05, -0.1, -0.3], flashSize: 0.18 },
+  wunderwaffe: { scale: 1.06, hipPos: [0.21, -0.16, -0.35], adsPos: [0, -0.068, -0.26], flashSize: 0.145 },
 };
 
 interface ActiveGrenade {
@@ -100,13 +118,41 @@ interface ActiveGrenade {
   age: number;
 }
 
+interface ActiveMonkeyBomb {
+  mesh: THREE.Group;
+  bodyGroup: THREE.Object3D;
+  ledMat: THREE.MeshBasicMaterial;
+  leftArm?: THREE.Object3D;
+  rightArm?: THREE.Object3D;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  fuse: number;
+  age: number;
+  baseYaw: number;
+}
+
 const KNIFE_DURATION = 0.42;
 const KNIFE_IMPACT_TIME = 0.13;
 const KNIFE_COOLDOWN = 0.52;
 const EQUIP_DURATION = 0.24;
+const BURST_SHOT_INTERVAL = 0.055;
+const SLIDE_CANT_ROLL = THREE.MathUtils.degToRad(-22);
+
 const GRENADE_RADIUS = 0.12;
 const GRENADE_EXPLOSION_RADIUS = 5.5;
 const GRENADE_EXPLOSION_DAMAGE = 1150;
+
+const MONKEY_RADIUS = 0.16;
+const MONKEY_FUSE_DURATION = 5.5;
+const MONKEY_EXPLOSION_RADIUS = 7.0;
+const MONKEY_EXPLOSION_DAMAGE = 3500;
+
+const PAP_TIER_COLORS: Record<0 | 1 | 2 | 3, number> = {
+  0: 0x38bdf8,
+  1: 0x38bdf8, // Tier 1: Electric Cyan
+  2: 0xc084fc, // Tier 2: Arcane Violet
+  3: 0xfbbf24, // Tier 3: Molten Gold
+};
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -151,12 +197,16 @@ export class WeaponSystem {
   private activeModel: BuiltWeaponModel | null = null;
   private currentWeaponId: WeaponId | null = null;
   private currentUpgraded = false;
+  private currentPapTier: 0 | 1 | 2 | 3 = 0;
   private reloadingWeapon: WeaponInstance | null = null;
 
   // Timers & animation channels
   private time = 0;
   private fireCooldown = 0;
   private dryFireCooldown = 0;
+  private burstShotsRemaining = 0;
+  private burstShotTimer = 0;
+  private burstWeaponId: WeaponId | null = null;
   private reloadTimer = 0;
   private reloadDuration = 1.5;
   private equipTimer = 0;
@@ -168,6 +218,7 @@ export class WeaponSystem {
 
   private adsLerp = 0;
   private sprintLerp = 0;
+  private slideLerp = 0;
   private swayPhase = 0;
   private recoilZ = 0;
   private recoilRotX = 0;
@@ -180,6 +231,7 @@ export class WeaponSystem {
   private fireSpreadKick = 0;
 
   private readonly activeGrenades: ActiveGrenade[] = [];
+  private readonly activeMonkeyBombs: ActiveMonkeyBomb[] = [];
   private readonly rendererSize = new THREE.Vector2();
 
   constructor(papCamoTex: THREE.CanvasTexture) {
@@ -262,23 +314,28 @@ export class WeaponSystem {
     }
 
     if (this.currentWeaponId !== null) {
-      this.rebuildActiveWeapon(this.currentWeaponId, this.currentUpgraded, false);
+      this.rebuildActiveWeapon(this.currentWeaponId, this.currentPapTier, false);
     }
   }
 
   syncActiveWeapon(weapon: WeaponInstance): void {
+    const papTier = getWeaponPapTier(weapon);
     if (
       this.currentWeaponId === weapon.id &&
-      this.currentUpgraded === weapon.upgraded &&
+      this.currentPapTier === papTier &&
       this.activeModel
     ) {
       return;
     }
 
-    this.rebuildActiveWeapon(weapon.id, weapon.upgraded, true);
+    this.rebuildActiveWeapon(weapon.id, papTier, true);
   }
 
-  private rebuildActiveWeapon(id: WeaponId, upgraded: boolean, resetAnimState: boolean): void {
+  private rebuildActiveWeapon(
+    id: WeaponId,
+    papTier: 0 | 1 | 2 | 3,
+    resetAnimState: boolean
+  ): void {
     if (this.activeModel) {
       this.weaponAnchor.remove(this.activeModel.root);
       disposeObject3D(this.activeModel.root);
@@ -286,17 +343,21 @@ export class WeaponSystem {
     }
 
     this.currentWeaponId = id;
-    this.currentUpgraded = upgraded;
+    this.currentPapTier = papTier;
+    this.currentUpgraded = papTier > 0;
 
     const glbTemplate = this.assets?.weapons[id];
     this.activeModel = glbTemplate
-      ? this.buildGlbWeaponModel(id, upgraded, glbTemplate)
-      : this.buildWeaponModel(id, upgraded);
+      ? this.buildGlbWeaponModel(id, papTier, glbTemplate)
+      : this.buildWeaponModel(id, papTier);
     this.weaponAnchor.add(this.activeModel.root);
 
     if (resetAnimState) {
       this.equipTimer = EQUIP_DURATION;
       this.fireCooldown = 0;
+      this.burstShotsRemaining = 0;
+      this.burstShotTimer = 0;
+      this.burstWeaponId = null;
       this.recoilZ = 0;
       this.recoilRotX = 0;
       this.recoilRoll = 0;
@@ -306,12 +367,19 @@ export class WeaponSystem {
     }
   }
 
+  hasPendingBurst(): boolean {
+    return this.burstShotsRemaining > 0;
+  }
+
   startReload(weapon: WeaponInstance, hasSpeedCola: boolean): boolean {
     if (this.isReloading || this.knifeTimer > 0) return false;
     const magSize = getWeaponMagSize(weapon);
     if (weapon.ammoInMag >= magSize || weapon.reserveAmmo <= 0) return false;
 
     const spec = WEAPONS[weapon.id];
+    this.burstShotsRemaining = 0;
+    this.burstShotTimer = 0;
+    this.burstWeaponId = null;
     this.isReloading = true;
     this.reloadTimer = 0;
     this.reloadDuration = Math.max(0.35, spec.reloadTime * (hasSpeedCola ? 0.5 : 1.0));
@@ -339,7 +407,10 @@ export class WeaponSystem {
     camera: THREE.PerspectiveCamera,
     fireHeld: boolean,
     fireJustPressed: boolean,
-    hasDoubleTap: boolean
+    hasDoubleTap: boolean,
+    spreadMult?: number,
+    recoilMult?: number,
+    hasDeadshot = false
   ): {
     fired: boolean;
     dryFire: boolean;
@@ -352,39 +423,96 @@ export class WeaponSystem {
       return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
     }
 
-    if (this.currentWeaponId !== weapon.id || this.currentUpgraded !== weapon.upgraded) {
+    const papTier = getWeaponPapTier(weapon);
+    if (this.currentWeaponId !== weapon.id || this.currentPapTier !== papTier) {
       this.syncActiveWeapon(weapon);
     }
 
-    if (this.isReloading || this.knifeTimer > 0 || this.equipTimer > 0.14 || player.cookingGrenade) {
+    if (
+      this.isReloading ||
+      this.knifeTimer > 0 ||
+      this.equipTimer > 0.14 ||
+      player.cookingGrenade ||
+      player.isDowned
+    ) {
+      this.burstShotsRemaining = 0;
+      this.burstShotTimer = 0;
+      this.burstWeaponId = null;
       return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
     }
 
     const spec = WEAPONS[weapon.id];
-    const wantsTrigger = spec.fireMode === 'auto' ? fireHeld || fireJustPressed : fireJustPressed;
-    if (!wantsTrigger) {
-      return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
-    }
-
-    if (this.fireCooldown > 0) {
-      return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
-    }
-
-    if (weapon.ammoInMag <= 0) {
-      const shouldDryFire = fireJustPressed || this.dryFireCooldown <= 0;
-      if (shouldDryFire) {
-        this.dryFireCooldown = 0.28;
-      }
-      return { fired: false, dryFire: shouldDryFire, recoilPitch: 0, recoilYaw: 0 };
-    }
-
-    // Consume 1 ammo & set fire rate cooldown (Double Tap II boosts RPM by 1.33x)
-    weapon.ammoInMag -= 1;
     const effectiveRpm = getWeaponRpm(weapon) * (hasDoubleTap ? 1.33 : 1.0);
-    this.fireCooldown = 60 / effectiveRpm;
+
+    // Check active multi-round burst follow-up shots (e.g. Ray Gun Mark II 3-round burst)
+    const isBurstFollowUp =
+      this.burstShotsRemaining > 0 && this.burstWeaponId === weapon.id;
+
+    if (isBurstFollowUp) {
+      if (this.burstShotTimer > 0) {
+        return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
+      }
+      if (weapon.ammoInMag <= 0) {
+        this.burstShotsRemaining = 0;
+        this.burstShotTimer = 0;
+        this.burstWeaponId = null;
+        return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
+      }
+
+      weapon.ammoInMag -= 1;
+      this.burstShotsRemaining -= 1;
+      if (this.burstShotsRemaining > 0 && weapon.ammoInMag > 0) {
+        this.burstShotTimer = BURST_SHOT_INTERVAL;
+      } else {
+        this.burstShotsRemaining = 0;
+        this.burstShotTimer = 0;
+        this.burstWeaponId = null;
+      }
+    } else {
+      // Clear stale burst if weapon changed
+      if (this.burstShotsRemaining > 0) {
+        this.burstShotsRemaining = 0;
+        this.burstShotTimer = 0;
+        this.burstWeaponId = null;
+      }
+
+      const wantsTrigger =
+        spec.fireMode === 'auto' ? fireHeld || fireJustPressed : fireJustPressed;
+      if (!wantsTrigger) {
+        return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
+      }
+
+      if (this.fireCooldown > 0) {
+        return { fired: false, dryFire: false, recoilPitch: 0, recoilYaw: 0 };
+      }
+
+      if (weapon.ammoInMag <= 0) {
+        const shouldDryFire = fireJustPressed || this.dryFireCooldown <= 0;
+        if (shouldDryFire) {
+          this.dryFireCooldown = 0.28;
+        }
+        return { fired: false, dryFire: shouldDryFire, recoilPitch: 0, recoilYaw: 0 };
+      }
+
+      // Consume 1 ammo & set fire rate cooldown (Double Tap II boosts RPM by 1.33x)
+      weapon.ammoInMag -= 1;
+      if (spec.fireMode === 'burst') {
+        const burstCount = Math.max(1, spec.burstCount ?? 3);
+        const remaining = Math.min(burstCount - 1, weapon.ammoInMag);
+        this.burstShotsRemaining = remaining;
+        this.burstShotTimer = remaining > 0 ? BURST_SHOT_INTERVAL : 0;
+        this.burstWeaponId = remaining > 0 ? weapon.id : null;
+        const minBurstCycle = (burstCount - 1) * BURST_SHOT_INTERVAL + 0.06;
+        this.fireCooldown = Math.max(60 / effectiveRpm, minBurstCycle);
+      } else {
+        this.fireCooldown = 60 / effectiveRpm;
+      }
+    }
 
     const isWonderRay = spec.weaponClass === 'wonder_ray';
+    const isRayGunMk2 = spec.weaponClass === 'wonder_ray_burst';
     const isThundergun = spec.weaponClass === 'wonder_thunder';
+    const isWunderwaffe = spec.weaponClass === 'wonder_waffle';
 
     // Camera basis for accurate spread rays
     camera.updateMatrixWorld();
@@ -394,18 +522,28 @@ export class WeaponSystem {
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
 
-    // Effective spread angle (radians)
-    let spread = lerp(spec.hipSpread, spec.adsSpread, this.adsLerp);
-    if (player.isCrouching) spread *= 0.78;
+    // Effective spread angle (radians) with stance & Deadshot Daiquiri (-40%) modifiers
+    const stanceSpreadMult =
+      spreadMult !== undefined
+        ? spreadMult
+        : player.isSliding
+          ? 0.85
+          : player.isCrouching
+            ? 0.65
+            : 1.0;
+    const deadshotMult = hasDeadshot ? 0.6 : 1.0;
+
+    let spread = lerp(spec.hipSpread, spec.adsSpread, this.adsLerp) * stanceSpreadMult * deadshotMult;
     if (!player.isGrounded) spread *= 1.45;
-    spread += this.fireSpreadKick * (this.adsLerp > 0.5 ? 0.004 : 0.012);
+    spread += this.fireSpreadKick * (this.adsLerp > 0.5 ? 0.004 : 0.012) * deadshotMult;
 
     // Double Tap II fires 2x projectiles/pellets without consuming extra ammo!
-    const projectileCount = isThundergun
-      ? 1
-      : hasDoubleTap
-        ? spec.pellets * 2
-        : spec.pellets;
+    const projectileCount =
+      isThundergun || isWunderwaffe
+        ? 1
+        : hasDoubleTap
+          ? spec.pellets * 2
+          : spec.pellets;
 
     const directions: THREE.Vector3[] = [];
     if (isThundergun) {
@@ -429,13 +567,24 @@ export class WeaponSystem {
     }
 
     // Viewmodel recoil kick, bolt blowback & muzzle flash
-    const kickScale = isThundergun ? 2.1 : spec.weaponClass === 'shotgun' || spec.weaponClass === 'sniper' ? 1.5 : 1.0;
+    const kickScale = isThundergun
+      ? 2.1
+      : isWunderwaffe
+        ? 1.55
+        : isRayGunMk2
+          ? 0.68
+          : spec.weaponClass === 'shotgun' || spec.weaponClass === 'sniper'
+            ? 1.5
+            : 1.0;
     this.recoilZ = Math.min(0.14, this.recoilZ + 0.045 * kickScale);
     this.recoilRotX = Math.min(0.32, this.recoilRotX + 0.095 * kickScale);
     this.recoilRoll = (Math.random() * 2 - 1) * 0.045 * kickScale;
     this.boltKick = 1.0;
-    this.muzzleFlashTimer = 0.055;
-    this.fireSpreadKick = Math.min(1.6, this.fireSpreadKick + (spec.weaponClass === 'shotgun' ? 0.85 : 0.35));
+    this.muzzleFlashTimer = isRayGunMk2 ? 0.04 : 0.055;
+    this.fireSpreadKick = Math.min(
+      1.6,
+      this.fireSpreadKick + (spec.weaponClass === 'shotgun' ? 0.85 : isRayGunMk2 ? 0.2 : 0.35)
+    );
 
     if (this.activeModel?.isDual) {
       this.dualLeftShot = !this.dualLeftShot;
@@ -452,14 +601,29 @@ export class WeaponSystem {
     // Muzzle flash light
     if (this.activeModel) {
       this.muzzleLight.color.setHex(this.activeModel.flashColor);
-      this.muzzleLight.intensity = isThundergun ? 7.0 : 5.2;
+      this.muzzleLight.intensity = isThundergun ? 7.0 : isWunderwaffe ? 6.4 : 5.2;
       this.randomizeMuzzleFlash(this.activeModel);
     }
 
     const adsRecoilMult = lerp(1.0, 0.72, this.adsLerp);
-    const crouchRecoilMult = player.isCrouching ? 0.82 : 1.0;
-    const recoilPitch = spec.recoilPitch * adsRecoilMult * crouchRecoilMult;
-    const recoilYaw = (Math.random() * 2 - 1) * spec.recoilYaw * adsRecoilMult;
+    const stanceRecoilMult =
+      recoilMult !== undefined
+        ? recoilMult
+        : player.isSliding
+          ? 0.85
+          : player.isCrouching
+            ? 0.7
+            : 1.0;
+    const burstRecoilScale = isRayGunMk2 ? 0.55 : 1.0;
+    const recoilPitch =
+      spec.recoilPitch * adsRecoilMult * stanceRecoilMult * deadshotMult * burstRecoilScale;
+    const recoilYaw =
+      (Math.random() * 2 - 1) *
+      spec.recoilYaw *
+      adsRecoilMult *
+      stanceRecoilMult *
+      deadshotMult *
+      burstRecoilScale;
 
     const event: WeaponFireEvent = {
       origin,
@@ -470,7 +634,12 @@ export class WeaponSystem {
       penetration: getWeaponPenetration(weapon),
       range: spec.range,
       isWonderRay,
+      isRayGunMk2,
       isThundergun,
+      isWunderwaffe,
+      chainTargets: getWeaponChainTargets(weapon),
+      ammoMod: weapon.ammoMod ?? 'none',
+      papTier,
       splash: getWeaponSplash(weapon),
       knockbackForce: spec.knockbackForce ?? 0,
       muzzleWorldPos,
@@ -490,6 +659,9 @@ export class WeaponSystem {
       return false;
     }
     this.cancelReload();
+    this.burstShotsRemaining = 0;
+    this.burstShotTimer = 0;
+    this.burstWeaponId = null;
     this.knifeTimer = KNIFE_DURATION;
     this.knifeCooldown = KNIFE_COOLDOWN;
     this.knifeImpactTriggered = false;
@@ -536,30 +708,83 @@ export class WeaponSystem {
     this.grenadeThrowAnim = 0.3;
   }
 
+  throwMonkeyBomb(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    worldScene: THREE.Scene
+  ): void {
+    const built = this.buildWorldMonkeyBombMesh();
+    const throwDir = dir.clone().normalize();
+    const spawnPos = origin.clone().addScaledVector(throwDir, 0.5);
+    spawnPos.y = Math.max(0.3, spawnPos.y - 0.12);
+    const baseYaw = Math.atan2(throwDir.x, throwDir.z) + Math.PI;
+    built.group.position.copy(spawnPos);
+    built.group.rotation.y = baseYaw;
+    worldScene.add(built.group);
+
+    const velocity = throwDir.multiplyScalar(12.2);
+    velocity.y += 2.8;
+
+    this.activeMonkeyBombs.push({
+      mesh: built.group,
+      bodyGroup: built.bodyGroup,
+      ledMat: built.ledMat,
+      leftArm: built.leftArm,
+      rightArm: built.rightArm,
+      position: spawnPos,
+      velocity,
+      fuse: MONKEY_FUSE_DURATION,
+      age: 0,
+      baseYaw,
+    });
+
+    this.grenadeThrowAnim = 0.3;
+  }
+
+  getActiveMonkeyBombPosition(): THREE.Vector3 | null {
+    if (this.activeMonkeyBombs.length === 0) return null;
+    return this.activeMonkeyBombs[this.activeMonkeyBombs.length - 1].position.clone();
+  }
+
   update(
     dt: number,
     player: PlayerState,
     moveSpeedRatio: number,
     worldScene: THREE.Scene,
     colliders: AABB[]
-  ): { reloadFinished: boolean; detonations: GrenadeDetonationEvent[] } {
+  ): {
+    reloadFinished: boolean;
+    detonations: GrenadeDetonationEvent[];
+    monkeyDetonations: MonkeyBombDetonationEvent[];
+  } {
     const safeDt = clamp(dt, 0, 0.1);
     this.time += safeDt;
 
     const activeWeapon = player.weapons[player.activeWeaponIndex];
     if (activeWeapon) {
-      if (this.currentWeaponId !== activeWeapon.id || this.currentUpgraded !== activeWeapon.upgraded) {
+      const papTier = getWeaponPapTier(activeWeapon);
+      if (this.currentWeaponId !== activeWeapon.id || this.currentPapTier !== papTier) {
         this.syncActiveWeapon(activeWeapon);
       }
     }
 
-    // Cooldowns
+    // Cooldowns & burst spacing timer
     this.fireCooldown = Math.max(0, this.fireCooldown - safeDt);
     this.dryFireCooldown = Math.max(0, this.dryFireCooldown - safeDt);
+    this.burstShotTimer = Math.max(0, this.burstShotTimer - safeDt);
     this.equipTimer = Math.max(0, this.equipTimer - safeDt);
     this.knifeCooldown = Math.max(0, this.knifeCooldown - safeDt);
     this.grenadeThrowAnim = Math.max(0, this.grenadeThrowAnim - safeDt);
     this.fireSpreadKick = Math.max(0, this.fireSpreadKick - safeDt * 3.8);
+
+    if (
+      this.burstShotsRemaining > 0 &&
+      (!activeWeapon || activeWeapon.id !== this.burstWeaponId || player.isDowned)
+    ) {
+      this.burstShotsRemaining = 0;
+      this.burstShotTimer = 0;
+      this.burstWeaponId = null;
+    }
 
     // Reload progression
     let reloadFinished = false;
@@ -594,20 +819,24 @@ export class WeaponSystem {
     // Dynamic crosshair spread (pixels)
     const spec = activeWeapon ? WEAPONS[activeWeapon.id] : WEAPONS.m1911;
     const basePx = clamp(spec.hipSpread * 420, 10, 56);
-    const crouchFactor = player.isCrouching ? 0.72 : 1.0;
+    const stanceFactor = player.isSliding ? 0.85 : player.isCrouching ? 0.65 : 1.0;
+    const deadshotFactor = player.perks.has('deadshot') ? 0.65 : 1.0;
     const moveFactor = 1.0 + clamp(moveSpeedRatio, 0, 1.5) * 0.65;
     const airFactor = player.isGrounded ? 1.0 : 1.45;
-    const rawSpread = (basePx * crouchFactor * moveFactor * airFactor + this.fireSpreadKick * 24) * (1 - this.adsLerp * 0.85);
+    const rawSpread =
+      (basePx * stanceFactor * deadshotFactor * moveFactor * airFactor + this.fireSpreadKick * 24) *
+      (1 - this.adsLerp * 0.85);
     const targetSpread = Math.max(4, rawSpread);
     this.crosshairSpread += (targetSpread - this.crosshairSpread) * (1 - Math.exp(-18 * safeDt));
 
     // Viewmodel animations
     this.updateViewmodelAnimation(safeDt, player, moveSpeedRatio, activeWeapon);
 
-    // Update bouncing 3D grenades
+    // Update bouncing 3D grenades & Monkey Bombs
     const detonations = this.updateGrenades(safeDt, worldScene, colliders);
+    const monkeyDetonations = this.updateMonkeyBombs(safeDt, worldScene, colliders);
 
-    return { reloadFinished, detonations };
+    return { reloadFinished, detonations, monkeyDetonations };
   }
 
   renderViewmodel(renderer: THREE.WebGLRenderer): void {
@@ -634,9 +863,18 @@ export class WeaponSystem {
     }
     this.activeGrenades.length = 0;
 
+    for (const m of this.activeMonkeyBombs) {
+      worldScene.remove(m.mesh);
+      disposeObject3D(m.mesh);
+    }
+    this.activeMonkeyBombs.length = 0;
+
     this.cancelReload();
     this.fireCooldown = 0;
     this.dryFireCooldown = 0;
+    this.burstShotsRemaining = 0;
+    this.burstShotTimer = 0;
+    this.burstWeaponId = null;
     this.equipTimer = 0;
     this.knifeTimer = 0;
     this.knifeCooldown = 0;
@@ -645,6 +883,7 @@ export class WeaponSystem {
     this.grenadeThrowAnim = 0;
     this.adsLerp = 0;
     this.sprintLerp = 0;
+    this.slideLerp = 0;
     this.recoilZ = 0;
     this.recoilRotX = 0;
     this.recoilRoll = 0;
@@ -660,7 +899,7 @@ export class WeaponSystem {
   }
 
   // ==========================================================================
-  // Viewmodel Animation & Grenade Physics
+  // Viewmodel Animation, Grenade & Monkey Bomb Physics
   // ==========================================================================
 
   private updateViewmodelAnimation(
@@ -672,7 +911,7 @@ export class WeaponSystem {
     const model = this.activeModel;
     const spec = activeWeapon ? WEAPONS[activeWeapon.id] : WEAPONS.m1911;
 
-    // ADS & Sprint smooth transitions
+    // ADS, Sprint & Tactical Slide smooth transitions
     const wantsAds =
       player.isAds &&
       !this.isReloading &&
@@ -684,12 +923,21 @@ export class WeaponSystem {
 
     const wantsSprint =
       player.isSprinting &&
+      !player.isSliding &&
       !this.isReloading &&
       this.knifeTimer <= 0 &&
       this.fireCooldown <= 0.04 &&
       !player.cookingGrenade &&
       !wantsAds;
     this.sprintLerp += ((wantsSprint ? 1 : 0) - this.sprintLerp) * (1 - Math.exp(-11 * dt));
+
+    const wantsSlideCant =
+      player.isSliding &&
+      !this.isReloading &&
+      this.knifeTimer <= 0 &&
+      !player.cookingGrenade &&
+      !player.isDowned;
+    this.slideLerp += ((wantsSlideCant ? 1 : 0) - this.slideLerp) * (1 - Math.exp(-14 * dt));
 
     // Recoil spring decay
     const recoilDecay = Math.exp(-15 * dt);
@@ -716,8 +964,8 @@ export class WeaponSystem {
       const pos = this.weaponAnchor.position;
       pos.lerpVectors(model.hipPos, model.adsPos, this.adsLerp);
 
-      const bobAmp = lerp(1.0, 0.1, this.adsLerp);
-      if (clampedMove > 0.08 && player.isGrounded) {
+      const bobAmp = lerp(1.0, 0.1, this.adsLerp) * (1 - this.slideLerp * 0.75);
+      if (clampedMove > 0.08 && player.isGrounded && !player.isSliding) {
         const strength = (player.isSprinting ? 0.022 : 0.012) * Math.min(1.2, clampedMove) * bobAmp;
         pos.x += Math.cos(this.swayPhase) * strength;
         pos.y += Math.abs(Math.sin(this.swayPhase)) * -strength * 1.15;
@@ -740,6 +988,15 @@ export class WeaponSystem {
         rotZ += 0.12 * this.sprintLerp;
       }
 
+      // Tactical Slide viewmodel cant (-22 deg Z roll + slight downward/inward tuck)
+      if (this.slideLerp > 0.001) {
+        pos.x -= 0.045 * this.slideLerp;
+        pos.y -= 0.048 * this.slideLerp;
+        pos.z += 0.018 * this.slideLerp;
+        rotY += 0.08 * this.slideLerp;
+        rotZ += SLIDE_CANT_ROLL * this.slideLerp;
+      }
+
       // Equip raise animation
       if (this.equipTimer > 0) {
         const t = this.equipTimer / EQUIP_DURATION;
@@ -758,7 +1015,7 @@ export class WeaponSystem {
         rotX += 0.24 * lift;
 
         if (model.breakBarrelGroup) {
-          const openAngle = p < 0.2 ? (p / 0.2) : p > 0.8 ? (1 - p) / 0.2 : 1;
+          const openAngle = p < 0.2 ? p / 0.2 : p > 0.8 ? (1 - p) / 0.2 : 1;
           model.breakBarrelGroup.rotation.x = -0.58 * openAngle;
         }
         if (model.magMesh && model.magBasePos) {
@@ -825,15 +1082,18 @@ export class WeaponSystem {
 
       // Wonder Weapon & PaP animated glowing cores
       if (model.spinCore) {
-        model.spinCore.rotation.z += dt * (this.currentUpgraded ? 6.5 : 3.5);
+        const spinSpeed = 3.5 + this.currentPapTier * 2.0;
+        model.spinCore.rotation.z += dt * spinSpeed;
       }
+      const glowFreq = 3.2 + this.currentPapTier * 1.4;
       if (model.glowEntries && model.glowEntries.length > 0) {
-        const wave = 0.88 + 0.22 * Math.sin(this.time * (this.currentUpgraded ? 5.5 : 3.2));
+        const wave = 0.88 + 0.22 * Math.sin(this.time * glowFreq);
         for (const entry of model.glowEntries) {
           entry.mat.emissiveIntensity = entry.baseIntensity * wave;
         }
       } else if (model.glowMaterials.length > 0) {
-        const pulse = 0.85 + 0.35 * Math.sin(this.time * (this.currentUpgraded ? 5.5 : 3.2));
+        const tierBoost = this.currentPapTier === 3 ? 1.35 : this.currentPapTier === 2 ? 1.15 : 1.0;
+        const pulse = (0.85 + 0.35 * Math.sin(this.time * glowFreq)) * tierBoost;
         for (const mat of model.glowMaterials) {
           mat.emissiveIntensity = pulse;
         }
@@ -843,7 +1103,7 @@ export class WeaponSystem {
         for (let i = 0; i < model.ammoBars.length; i++) {
           const threshold = ((i + 1) / model.ammoBars.length) * magSize;
           const lit = activeWeapon.ammoInMag >= threshold - 0.01;
-          model.ammoBars[i].emissiveIntensity = lit ? 1.5 : 0.08;
+          model.ammoBars[i].emissiveIntensity = lit ? 1.55 : 0.08;
         }
       }
 
@@ -1035,6 +1295,135 @@ export class WeaponSystem {
     return detonations;
   }
 
+  private updateMonkeyBombs(
+    dt: number,
+    worldScene: THREE.Scene,
+    colliders: AABB[]
+  ): MonkeyBombDetonationEvent[] {
+    const detonations: MonkeyBombDetonationEvent[] = [];
+
+    for (let i = this.activeMonkeyBombs.length - 1; i >= 0; i--) {
+      const m = this.activeMonkeyBombs[i];
+      m.age += dt;
+      m.fuse -= dt;
+
+      // Gravity & bounce physics
+      m.velocity.y -= 15.5 * dt;
+      m.velocity.multiplyScalar(1 - 0.14 * dt);
+
+      const r = MONKEY_RADIUS;
+
+      // Move X & bounce off walls
+      const nextX = m.position.x + m.velocity.x * dt;
+      let hitX = false;
+      for (let c = 0; c < colliders.length; c++) {
+        const b = colliders[c];
+        if (m.position.y + r <= b.minY || m.position.y - r >= b.maxY) continue;
+        if (m.position.z + r <= b.minZ || m.position.z - r >= b.maxZ) continue;
+        if (nextX + r > b.minX && nextX - r < b.maxX) {
+          m.position.x = m.velocity.x > 0 ? b.minX - r - 0.002 : b.maxX + r + 0.002;
+          m.velocity.x = -m.velocity.x * 0.35;
+          m.velocity.z *= 0.7;
+          hitX = true;
+          break;
+        }
+      }
+      if (!hitX) m.position.x = nextX;
+
+      // Move Z & bounce off walls
+      const nextZ = m.position.z + m.velocity.z * dt;
+      let hitZ = false;
+      for (let c = 0; c < colliders.length; c++) {
+        const b = colliders[c];
+        if (m.position.y + r <= b.minY || m.position.y - r >= b.maxY) continue;
+        if (m.position.x + r <= b.minX || m.position.x - r >= b.maxX) continue;
+        if (nextZ + r > b.minZ && nextZ - r < b.maxZ) {
+          m.position.z = m.velocity.z > 0 ? b.minZ - r - 0.002 : b.maxZ + r + 0.002;
+          m.velocity.z = -m.velocity.z * 0.35;
+          m.velocity.x *= 0.7;
+          hitZ = true;
+          break;
+        }
+      }
+      if (!hitZ) m.position.z = nextZ;
+
+      // Move Y & bounce onto floor / surfaces
+      const nextY = m.position.y + m.velocity.y * dt;
+      let hitY = false;
+      if (nextY <= r) {
+        m.position.y = r;
+        if (Math.abs(m.velocity.y) < 1.1) {
+          m.velocity.y = 0;
+          m.velocity.x *= Math.exp(-7.5 * dt);
+          m.velocity.z *= Math.exp(-7.5 * dt);
+        } else {
+          m.velocity.y = -m.velocity.y * 0.32;
+          m.velocity.x *= 0.65;
+          m.velocity.z *= 0.65;
+        }
+        hitY = true;
+      } else if (nextY >= 4.5 - r) {
+        m.position.y = 4.5 - r;
+        m.velocity.y = -Math.abs(m.velocity.y) * 0.35;
+        hitY = true;
+      } else {
+        for (let c = 0; c < colliders.length; c++) {
+          const b = colliders[c];
+          if (m.position.x + r <= b.minX || m.position.x - r >= b.maxX) continue;
+          if (m.position.z + r <= b.minZ || m.position.z - r >= b.maxZ) continue;
+          if (nextY + r > b.minY && nextY - r < b.maxY) {
+            if (m.velocity.y <= 0) {
+              m.position.y = b.maxY + r + 0.002;
+              m.velocity.y = Math.abs(m.velocity.y) < 1.1 ? 0 : -m.velocity.y * 0.3;
+              m.velocity.x *= 0.65;
+              m.velocity.z *= 0.65;
+            } else {
+              m.position.y = b.minY - r - 0.002;
+              m.velocity.y = -m.velocity.y * 0.35;
+            }
+            hitY = true;
+            break;
+          }
+        }
+      }
+      if (!hitY) m.position.y = nextY;
+
+      // Position upright & animate frantic cymbal clapping + playful hopping!
+      const frantic = m.fuse < 1.4;
+      const clapFreq = frantic ? 22 : 11;
+      const clapWave = Math.sin(m.age * clapFreq);
+      const hop = Math.abs(Math.sin(m.age * (frantic ? 11 : 5.5))) * 0.045;
+
+      m.mesh.position.set(m.position.x, m.position.y - r + hop, m.position.z);
+      m.mesh.rotation.set(0, m.baseYaw + Math.sin(m.age * 3.5) * 0.16, 0);
+
+      // Rock monkey body & clap cymbal arms in rhythm
+      m.bodyGroup.rotation.z = clapWave * 0.09;
+      if (m.leftArm && m.rightArm) {
+        const clapAngle = 0.35 + clapWave * 0.42;
+        m.leftArm.rotation.y = clapAngle;
+        m.rightArm.rotation.y = -clapAngle;
+      }
+
+      // Flash red LED beacon faster as detonation approaches
+      const blinkSpeed = m.fuse < 1.2 ? 32 : m.fuse < 2.6 ? 18 : 10;
+      m.ledMat.color.setHex(Math.sin(m.age * blinkSpeed) > 0 ? 0xff1e1e : 0x330404);
+
+      if (m.fuse <= 0) {
+        detonations.push({
+          position: m.position.clone(),
+          radius: MONKEY_EXPLOSION_RADIUS,
+          damage: MONKEY_EXPLOSION_DAMAGE,
+        });
+        worldScene.remove(m.mesh);
+        disposeObject3D(m.mesh);
+        this.activeMonkeyBombs.splice(i, 1);
+      }
+    }
+
+    return detonations;
+  }
+
   private computeMuzzleWorldPosition(camera: THREE.PerspectiveCamera): THREE.Vector3 {
     if (!this.activeModel) {
       const fwd = new THREE.Vector3();
@@ -1067,28 +1456,38 @@ export class WeaponSystem {
   // Blender GLB Weapon Viewmodel Builder (with PaP Camo & MuzzlePoint Anchor)
   // ==========================================================================
 
+  private getWeaponFlashColor(id: WeaponId, papTier: 0 | 1 | 2 | 3): number {
+    const upgraded = papTier > 0;
+    const tierColor = PAP_TIER_COLORS[papTier];
+    if (id === 'raygun') {
+      return upgraded ? (papTier >= 2 ? tierColor : 0xff2255) : 0x22ff88;
+    }
+    if (id === 'raygun_mk2') {
+      return upgraded ? (papTier >= 2 ? tierColor : 0xff2255) : 0x22c55e;
+    }
+    if (id === 'wunderwaffe') {
+      return upgraded ? tierColor : 0x67e8f9;
+    }
+    if (id === 'thundergun') {
+      return upgraded ? tierColor : 0x38bdf8;
+    }
+    return upgraded ? tierColor : 0xffc857;
+  }
+
   private buildGlbWeaponModel(
     id: WeaponId,
-    upgraded: boolean,
+    papTier: 0 | 1 | 2 | 3,
     template: THREE.Group
   ): BuiltWeaponModel {
+    const upgraded = papTier > 0;
+    const tierColor = PAP_TIER_COLORS[papTier];
+    const tierCamoIntensity = papTier === 3 ? 0.95 : papTier === 2 ? 0.78 : 0.58;
     const tuning = GLB_WEAPON_TUNING[id];
     const root = new THREE.Group();
     const glowMaterials: THREE.MeshStandardMaterial[] = [];
     const glowEntries: GlowEntry[] = [];
 
-    const flashColor =
-      id === 'raygun'
-        ? upgraded
-          ? 0xff2255
-          : 0x22ff88
-        : id === 'thundergun'
-          ? upgraded
-            ? 0xfbbf24
-            : 0x38bdf8
-          : upgraded
-            ? 0xc084fc
-            : 0xffc857;
+    const flashColor = this.getWeaponFlashColor(id, papTier);
 
     const prepareClone = (
       scale: number,
@@ -1132,16 +1531,18 @@ export class WeaponSystem {
           const mat = rawMat as THREE.MeshStandardMaterial;
           if (!mat || !('isMeshStandardMaterial' in mat)) continue;
 
-          // Pack-a-Punch Nano Banana etched glowing camo on all Camo_* receiver/barrel/slide parts
+          // Pack-a-Punch etched glowing camo tinted by PaP Tier (I cyan, II violet, III molten gold)
           if (upgraded && obj.name.startsWith('Camo_')) {
             mat.map = this.papCamoTex;
             mat.color.setHex(0xffffff);
-            mat.emissive = new THREE.Color(0x1b66cc);
+            mat.emissive = new THREE.Color(tierColor);
             mat.emissiveMap = this.papCamoTex;
-            mat.emissiveIntensity = 0.55;
-            mat.metalness = 0.7;
-            mat.roughness = 0.35;
+            mat.emissiveIntensity = tierCamoIntensity;
+            mat.metalness = 0.72 + papTier * 0.04;
+            mat.roughness = Math.max(0.18, 0.35 - papTier * 0.04);
             mat.needsUpdate = true;
+            glowMaterials.push(mat);
+            glowEntries.push({ mat, baseIntensity: tierCamoIntensity });
           }
 
           // Wonder Weapon & Optic emissive highlights
@@ -1149,21 +1550,23 @@ export class WeaponSystem {
             obj.name === 'Glow_Core' ||
             obj.name === 'Glow_Sight' ||
             obj.name === 'Glow_Dial' ||
-            obj.name === 'Glow_Reticle'
+            obj.name === 'Glow_Reticle' ||
+            obj.name.startsWith('Glow_')
           ) {
-            if (id === 'raygun' && upgraded) {
-              mat.color.setHex(0xff2255);
-              mat.emissive = new THREE.Color(0xff2255);
-              mat.emissiveIntensity = 2.6;
+            if ((id === 'raygun' || id === 'raygun_mk2') && upgraded) {
+              const rayCol = papTier >= 2 ? tierColor : 0xff2255;
+              mat.color.setHex(rayCol);
+              mat.emissive = new THREE.Color(rayCol);
+              mat.emissiveIntensity = 2.4 + papTier * 0.25;
               mat.needsUpdate = true;
-            } else if (id === 'thundergun' && upgraded) {
-              mat.color.setHex(0xf59e0b);
-              mat.emissive = new THREE.Color(0xf59e0b);
-              mat.emissiveIntensity = 2.4;
+            } else if ((id === 'thundergun' || id === 'wunderwaffe') && upgraded) {
+              mat.color.setHex(tierColor);
+              mat.emissive = new THREE.Color(tierColor);
+              mat.emissiveIntensity = 2.2 + papTier * 0.25;
               mat.needsUpdate = true;
             } else if (id === 'galil' && upgraded && obj.name === 'Glow_Reticle') {
-              mat.color.setHex(0x38bdf8);
-              mat.emissive = new THREE.Color(0x38bdf8);
+              mat.color.setHex(tierColor);
+              mat.emissive = new THREE.Color(tierColor);
               mat.emissiveIntensity = 2.8;
               mat.needsUpdate = true;
             }
@@ -1322,14 +1725,12 @@ export class WeaponSystem {
   // Procedural 3D Weapon, Knife & Grenade Builders
   // ==========================================================================
 
-  private createMaterials(id: WeaponId, upgraded: boolean) {
+  private createMaterials(id: WeaponId, papTier: 0 | 1 | 2 | 3) {
+    const upgraded = papTier > 0;
     const accent = WEAPONS[id].colorAccent;
-    const papGlowHex =
-      id === 'raygun'
-        ? 0xf43f5e
-        : id === 'thundergun'
-          ? 0xf59e0b
-          : 0x38bdf8;
+    const papGlowHex = PAP_TIER_COLORS[papTier];
+    const receiverIntensity = papTier === 3 ? 0.95 : papTier === 2 ? 0.78 : 0.62;
+    const steelIntensity = papTier === 3 ? 0.52 : papTier === 2 ? 0.42 : 0.34;
 
     const receiver = upgraded
       ? new THREE.MeshStandardMaterial({
@@ -1337,9 +1738,9 @@ export class WeaponSystem {
           map: this.papCamoTex,
           emissive: new THREE.Color(papGlowHex),
           emissiveMap: this.papCamoTex,
-          emissiveIntensity: 0.65,
-          roughness: 0.24,
-          metalness: 0.82,
+          emissiveIntensity: receiverIntensity,
+          roughness: Math.max(0.16, 0.28 - papTier * 0.03),
+          metalness: 0.82 + papTier * 0.03,
         })
       : new THREE.MeshStandardMaterial({
           color: 0x2c323b,
@@ -1351,8 +1752,8 @@ export class WeaponSystem {
       ? new THREE.MeshStandardMaterial({
           color: 0xe2e8f0,
           map: this.papCamoTex,
-          emissive: new THREE.Color(0x1d4ed8),
-          emissiveIntensity: 0.35,
+          emissive: new THREE.Color(papGlowHex),
+          emissiveIntensity: steelIntensity,
           roughness: 0.22,
           metalness: 0.88,
         })
@@ -1541,24 +1942,14 @@ export class WeaponSystem {
     }
   }
 
-  private buildWeaponModel(id: WeaponId, upgraded: boolean): BuiltWeaponModel {
-    const mats = this.createMaterials(id, upgraded);
+  private buildWeaponModel(id: WeaponId, papTier: 0 | 1 | 2 | 3): BuiltWeaponModel {
+    const upgraded = papTier > 0;
+    const mats = this.createMaterials(id, papTier);
     const root = new THREE.Group();
     const glowMaterials: THREE.MeshStandardMaterial[] = [];
     if (upgraded) glowMaterials.push(mats.papTrim);
 
-    const flashColor =
-      id === 'raygun'
-        ? upgraded
-          ? 0xff2255
-          : 0x22ff88
-        : id === 'thundergun'
-          ? upgraded
-            ? 0xfbbf24
-            : 0x38bdf8
-          : upgraded
-            ? 0xc084fc
-            : 0xffc857;
+    const flashColor = this.getWeaponFlashColor(id, papTier);
 
     // ------------------------------------------------------------------------
     // 1. M1911 / Mustang & Sally (Dual-Wield Plasma Pistols when PaP'd!)
@@ -2091,12 +2482,13 @@ export class WeaponSystem {
     // 11. Ray Gun / Porter's X2 Ray Gun (Iconic Retro Wonder Weapon!)
     // ------------------------------------------------------------------------
     if (id === 'raygun') {
+      const plasmaHex = upgraded ? (papTier >= 2 ? mats.papGlowHex : 0xf43f5e) : 0x10b981;
       const rayBodyMat = upgraded
         ? new THREE.MeshStandardMaterial({
             color: 0x9f1239,
             map: this.papCamoTex,
-            emissive: new THREE.Color(0xe11d48),
-            emissiveIntensity: 0.45,
+            emissive: new THREE.Color(mats.papGlowHex),
+            emissiveIntensity: 0.45 + papTier * 0.14,
             roughness: 0.22,
             metalness: 0.82,
           })
@@ -2106,7 +2498,6 @@ export class WeaponSystem {
             metalness: 0.72,
           });
 
-      const plasmaHex = upgraded ? 0xf43f5e : 0x10b981;
       const plasmaMat = new THREE.MeshStandardMaterial({
         color: plasmaHex,
         emissive: new THREE.Color(plasmaHex),
@@ -2174,9 +2565,301 @@ export class WeaponSystem {
     }
 
     // ------------------------------------------------------------------------
+    // 11b. PPSh-41 / The Reaper (Soviet Drum-Mag Rapid-Fire SMG)
+    // ------------------------------------------------------------------------
+    if (id === 'ppsh41') {
+      // Russian birch wooden stock & forebody
+      this.addBox(root, 0.052, 0.068, 0.34, mats.wood, 0, -0.012, 0.02);
+      this.addBox(root, 0.048, 0.092, 0.24, mats.wood, 0, -0.045, 0.24, 0.14);
+      // Stamped steel upper receiver + perforated cylindrical barrel shroud
+      this.addBox(root, 0.046, 0.048, 0.22, mats.receiver, 0, 0.028, 0.0);
+      this.addCyl(root, 0.023, 0.024, 0.36, 12, mats.steel, 0, 0.032, -0.28);
+      for (let i = 0; i < 4; i++) {
+        const vent = new THREE.Mesh(
+          new THREE.TorusGeometry(0.0245, 0.0032, 6, 14),
+          mats.darkMetal
+        );
+        vent.position.set(0, 0.032, -0.16 - i * 0.07);
+        root.add(vent);
+      }
+      // Slanted muzzle compensator
+      this.addBox(root, 0.034, 0.042, 0.055, mats.darkMetal, 0, 0.03, -0.47, 0.18);
+      // Side charging bolt
+      const bolt = this.addBox(root, 0.028, 0.014, 0.044, mats.steel, 0.028, 0.036, -0.03);
+      // Iconic 71-round circular Drum Magazine!
+      const mag = new THREE.Group();
+      this.addCyl(mag, 0.095, 0.095, 0.064, 20, mats.darkMetal, 0, -0.105, -0.16);
+      this.addCyl(mag, 0.068, 0.068, 0.068, 16, mats.steel, 0, -0.105, -0.16);
+      if (upgraded) {
+        this.addCyl(mag, 0.034, 0.034, 0.072, 12, mats.papTrim, 0, -0.105, -0.16);
+      }
+      root.add(mag);
+      if (upgraded) {
+        this.addBox(root, 0.052, 0.008, 0.36, mats.papTrim, 0, 0.054, -0.14);
+      }
+      this.addIronSights(root, mats.darkMetal, mats.sightDot, 0.056, 0.06, -0.44, true);
+      this.addGlovedGripHand(root, mats.glove, mats.sleeve, 0, -0.068, 0.12, 1);
+      this.addSupportHand(root, mats.glove, mats.sleeve, -0.02, -0.052, -0.24);
+
+      const tip = new THREE.Vector3(0, 0.032, -0.52);
+      const flash = this.createMuzzleFlashGroup(flashColor, 0.09);
+      flash.position.copy(tip);
+      root.add(flash);
+
+      return {
+        root,
+        hipPos: new THREE.Vector3(0.21, -0.2, -0.42),
+        adsPos: new THREE.Vector3(0, -0.07, -0.29),
+        muzzleTip: tip,
+        magMesh: mag,
+        magBasePos: mag.position.clone(),
+        boltMesh: bolt,
+        boltBasePos: bolt.position.clone(),
+        glowMaterials,
+        muzzleFlash: flash,
+        flashColor,
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // 11c. MG42 / Barracuda FU-A11 (Hitler's Buzzsaw Heavy Belt-Fed LMG)
+    // ------------------------------------------------------------------------
+    if (id === 'mg42') {
+      // Heavy stamped steel receiver & top hinged feed tray
+      this.addBox(root, 0.068, 0.078, 0.36, mats.receiver, 0, 0.015, -0.02);
+      this.addBox(root, 0.058, 0.018, 0.24, mats.steel, 0, 0.06, -0.05);
+      // Iconic square ventilated barrel shroud + flared conical booster muzzle!
+      this.addBox(root, 0.056, 0.058, 0.44, mats.steel, 0, 0.024, -0.4);
+      for (let i = 0; i < 5; i++) {
+        this.addBox(root, 0.06, 0.02, 0.038, mats.darkMetal, 0, 0.024, -0.24 - i * 0.075);
+      }
+      this.addCyl(root, 0.028, 0.017, 0.11, 10, mats.darkMetal, 0, 0.024, -0.67);
+      // Folded heavy bipod legs underneath shroud
+      this.addCyl(root, 0.008, 0.008, 0.32, 6, mats.darkMetal, -0.032, -0.016, -0.46);
+      this.addCyl(root, 0.008, 0.008, 0.32, 6, mats.darkMetal, 0.032, -0.016, -0.46);
+      // Wooden wedge stock & pistol grip
+      this.addBox(root, 0.052, 0.098, 0.26, mats.wood, 0, -0.016, 0.26, 0.06);
+      this.addBox(root, 0.038, 0.115, 0.05, mats.darkMetal, 0, -0.072, 0.08, 0.2);
+      // Side charging handle
+      const bolt = this.addBox(root, 0.036, 0.018, 0.055, mats.steel, 0.042, 0.028, -0.04);
+      // Left-mounted 125-round assault ammo drum & brass belt feed
+      const mag = new THREE.Group();
+      this.addCyl(mag, 0.072, 0.072, 0.09, 16, mats.darkMetal, -0.092, -0.025, -0.1, 0, 0, Math.PI / 2);
+      this.addBox(mag, 0.06, 0.018, 0.048, mats.wood, -0.048, 0.028, -0.1);
+      if (upgraded) {
+        this.addCyl(mag, 0.036, 0.036, 0.096, 12, mats.papTrim, -0.092, -0.025, -0.1, 0, 0, Math.PI / 2);
+      }
+      root.add(mag);
+      if (upgraded) {
+        this.addBox(root, 0.072, 0.009, 0.52, mats.papTrim, 0, 0.058, -0.2);
+      }
+      this.addIronSights(root, mats.darkMetal, mats.sightDot, 0.069, 0.05, -0.58, true);
+      this.addGlovedGripHand(root, mats.glove, mats.sleeve, 0, -0.076, 0.09, 1);
+      this.addSupportHand(root, mats.glove, mats.sleeve, -0.035, -0.048, -0.32);
+
+      const tip = new THREE.Vector3(0, 0.024, -0.74);
+      const flash = this.createMuzzleFlashGroup(flashColor, 0.125);
+      flash.position.copy(tip);
+      root.add(flash);
+
+      return {
+        root,
+        hipPos: new THREE.Vector3(0.24, -0.23, -0.46),
+        adsPos: new THREE.Vector3(0, -0.082, -0.33),
+        muzzleTip: tip,
+        magMesh: mag,
+        magBasePos: mag.position.clone(),
+        boltMesh: bolt,
+        boltBasePos: bolt.position.clone(),
+        glowMaterials,
+        muzzleFlash: flash,
+        flashColor,
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // 11d. Ray Gun Mark II / Porter's Mark II Ray Gun (3-Round Burst Plasma Carbine)
+    // ------------------------------------------------------------------------
+    if (id === 'raygun_mk2') {
+      const mk2Hex = upgraded ? (papTier >= 2 ? mats.papGlowHex : 0xff2255) : 0x22c55e;
+      const mk2BodyMat = upgraded
+        ? new THREE.MeshStandardMaterial({
+            color: 0x3b0764,
+            map: this.papCamoTex,
+            emissive: new THREE.Color(mats.papGlowHex),
+            emissiveIntensity: 0.45 + papTier * 0.12,
+            roughness: 0.22,
+            metalness: 0.84,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: 0x1e293b,
+            roughness: 0.3,
+            metalness: 0.78,
+          });
+      const mk2TrimMat = new THREE.MeshStandardMaterial({
+        color: 0xb91c1c,
+        roughness: 0.32,
+        metalness: 0.65,
+      });
+      const plasmaMat = new THREE.MeshStandardMaterial({
+        color: mk2Hex,
+        emissive: new THREE.Color(mk2Hex),
+        emissiveIntensity: 1.75,
+        roughness: 0.15,
+        metalness: 0.2,
+      });
+      glowMaterials.push(plasmaMat);
+
+      // Sleek angular sci-fi bullpup-carbine receiver & twin rail barrels
+      this.addBox(root, 0.056, 0.068, 0.36, mk2BodyMat, 0, 0.015, -0.08);
+      this.addBox(root, 0.062, 0.022, 0.28, mk2TrimMat, 0, 0.048, -0.09);
+      // Twin forward plasma accelerator rails + central glowing energy conduit
+      this.addBox(root, 0.014, 0.036, 0.28, mats.steel, -0.024, 0.024, -0.34);
+      this.addBox(root, 0.014, 0.036, 0.28, mats.steel, 0.024, 0.024, -0.34);
+      this.addCyl(root, 0.013, 0.015, 0.3, 10, plasmaMat, 0, 0.024, -0.35);
+      // 3 signature glowing plasma cooling fins along spine
+      for (let i = 0; i < 3; i++) {
+        this.addBox(root, 0.072, 0.012, 0.018, plasmaMat, 0, 0.055, -0.22 - i * 0.062);
+      }
+      // Rotating mini plasma dynamo core
+      const spinCore = new THREE.Group();
+      spinCore.position.set(0, 0.024, -0.18);
+      this.addCyl(spinCore, 0.024, 0.024, 0.05, 10, plasmaMat, 0, 0, 0);
+      this.addBox(spinCore, 0.052, 0.008, 0.04, mats.steel, 0, 0, 0);
+      root.add(spinCore);
+      // Side battery cell mag
+      const mag = new THREE.Group();
+      this.addBox(mag, 0.022, 0.09, 0.055, mats.darkMetal, -0.042, -0.02, -0.06, 0, 0, 0.2);
+      this.addBox(mag, 0.012, 0.075, 0.026, plasmaMat, -0.052, -0.02, -0.06, 0, 0, 0.2);
+      root.add(mag);
+      // Holographic emerald reflex ring sight
+      const holoRing = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.004, 8, 20), mats.darkMetal);
+      holoRing.position.set(0, 0.092, -0.04);
+      root.add(holoRing);
+      const holoDot = new THREE.Mesh(new THREE.SphereGeometry(0.005, 8, 8), plasmaMat);
+      holoDot.position.set(0, 0.092, -0.04);
+      root.add(holoDot);
+      // Grip & hands
+      this.addBox(root, 0.038, 0.115, 0.052, mats.darkMetal, 0, -0.062, 0.06, 0.22);
+      this.addGlovedGripHand(root, mats.glove, mats.sleeve, 0, -0.07, 0.075, 1);
+      this.addSupportHand(root, mats.glove, mats.sleeve, -0.015, -0.042, -0.22);
+
+      const tip = new THREE.Vector3(0, 0.024, -0.5);
+      const flash = this.createMuzzleFlashGroup(flashColor, 0.11);
+      flash.position.copy(tip);
+      root.add(flash);
+
+      return {
+        root,
+        hipPos: new THREE.Vector3(0.21, -0.2, -0.4),
+        adsPos: new THREE.Vector3(0, -0.092, -0.28),
+        muzzleTip: tip,
+        magMesh: mag,
+        magBasePos: mag.position.clone(),
+        spinCore,
+        glowMaterials,
+        muzzleFlash: flash,
+        flashColor,
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // 11e. Wunderwaffe DG-2 / DG-3 JZ (Group 935 Chain-Lightning Tesla Rifle!)
+    // ------------------------------------------------------------------------
+    if (id === 'wunderwaffe') {
+      const arcHex = upgraded ? mats.papGlowHex : 0x67e8f9;
+      const copperMat = new THREE.MeshStandardMaterial({
+        color: 0xb45309,
+        roughness: 0.34,
+        metalness: 0.85,
+      });
+      const arcMat = new THREE.MeshStandardMaterial({
+        color: arcHex,
+        emissive: new THREE.Color(arcHex),
+        emissiveIntensity: 1.8,
+        roughness: 0.12,
+        metalness: 0.15,
+      });
+      glowMaterials.push(arcMat);
+
+      // Vintage German wooden rifle chassis & heavy brass/steel Tesla receiver
+      this.addBox(root, 0.06, 0.068, 0.44, mats.wood, 0, -0.018, -0.04);
+      this.addBox(root, 0.054, 0.096, 0.25, mats.wood, 0, -0.048, 0.24, 0.14);
+      this.addBox(root, 0.066, 0.064, 0.3, mats.receiver, 0, 0.028, -0.04);
+      // Heavy copper-wound Tesla induction barrel
+      this.addCyl(root, 0.024, 0.028, 0.46, 12, mats.steel, 0, 0.032, -0.38);
+      for (let i = 0; i < 4; i++) {
+        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.009, 8, 18), copperMat);
+        coil.position.set(0, 0.032, -0.24 - i * 0.088);
+        root.add(coil);
+      }
+      // Twin front arc prongs + glowing central electric emitter orb!
+      this.addBox(root, 0.012, 0.014, 0.14, copperMat, -0.034, 0.032, -0.64);
+      this.addBox(root, 0.012, 0.014, 0.14, copperMat, 0.034, 0.032, -0.64);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 12), arcMat);
+      orb.position.set(0, 0.032, -0.64);
+      root.add(orb);
+
+      // 3 iconic glowing top vacuum-tube glass bulbs wired to ammoBars!
+      const ammoBars: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 3; i++) {
+        const bulbMat = new THREE.MeshStandardMaterial({
+          color: arcHex,
+          emissive: new THREE.Color(arcHex),
+          emissiveIntensity: 1.6,
+          roughness: 0.15,
+        });
+        ammoBars.push(bulbMat);
+        const zOff = -0.02 - i * 0.068;
+        this.addCyl(root, 0.015, 0.015, 0.062, 10, bulbMat, 0, 0.088, zOff, 0, 0, 0);
+        this.addCyl(root, 0.018, 0.018, 0.014, 10, copperMat, 0, 0.062, zOff, 0, 0, 0);
+      }
+
+      // Side-mounted vacuum power cassette (magMesh drops during reload)
+      const mag = new THREE.Group();
+      this.addBox(mag, 0.03, 0.06, 0.13, mats.darkMetal, -0.048, 0.035, -0.09);
+      this.addCyl(mag, 0.014, 0.014, 0.11, 8, arcMat, -0.064, 0.035, -0.09);
+      root.add(mag);
+
+      // Spinning rear voltage dynamo
+      const spinCore = new THREE.Group();
+      spinCore.position.set(0.046, 0.03, -0.06);
+      this.addCyl(spinCore, 0.022, 0.022, 0.018, 12, copperMat, 0, 0, 0, 0, 0, Math.PI / 2);
+      this.addBox(spinCore, 0.022, 0.044, 0.008, arcMat, 0, 0, 0);
+      root.add(spinCore);
+
+      // Glowing iron sight ring
+      const sightRing = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.004, 8, 18), copperMat);
+      sightRing.position.set(0, 0.108, -0.58);
+      root.add(sightRing);
+
+      this.addGlovedGripHand(root, mats.glove, mats.sleeve, 0, -0.072, 0.12, 1);
+      this.addSupportHand(root, mats.glove, mats.sleeve, -0.018, -0.048, -0.26);
+
+      const tip = new THREE.Vector3(0, 0.032, -0.7);
+      const flash = this.createMuzzleFlashGroup(flashColor, 0.16);
+      flash.position.copy(tip);
+      root.add(flash);
+
+      return {
+        root,
+        hipPos: new THREE.Vector3(0.22, -0.21, -0.44),
+        adsPos: new THREE.Vector3(0, -0.108, -0.32),
+        muzzleTip: tip,
+        magMesh: mag,
+        magBasePos: mag.position.clone(),
+        spinCore,
+        glowMaterials,
+        ammoBars,
+        muzzleFlash: flash,
+        flashColor,
+      };
+    }
+
+    // ------------------------------------------------------------------------
     // 12. Thundergun / Zeus Cannon (Massive Air-Cannon Wonder Weapon!)
     // ------------------------------------------------------------------------
-    const ventHex = upgraded ? 0xf59e0b : 0x38bdf8;
+    const ventHex = upgraded ? mats.papGlowHex : 0x38bdf8;
     const ventMat = new THREE.MeshStandardMaterial({
       color: ventHex,
       emissive: new THREE.Color(ventHex),
@@ -2317,5 +3000,103 @@ export class WeaponSystem {
     group.add(led);
 
     return { group, ledMat };
+  }
+
+  private buildWorldMonkeyBombMesh(): {
+    group: THREE.Group;
+    bodyGroup: THREE.Object3D;
+    ledMat: THREE.MeshBasicMaterial;
+    leftArm?: THREE.Object3D;
+    rightArm?: THREE.Object3D;
+  } {
+    const group = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+    group.add(bodyGroup);
+
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+
+    // Use Blender GLB prop if available, otherwise procedural cymbal-clapping Monkey Bomb
+    const glbMonkey = this.assets?.props.monkey_bomb;
+    if (glbMonkey) {
+      const clone = cloneModelWithUniqueMaterials(glbMonkey);
+      clone.traverse((o) => {
+        o.userData.sharedGeometry = true;
+      });
+      bodyGroup.add(clone);
+
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), ledMat);
+      led.position.set(0, 0.42, 0);
+      bodyGroup.add(led);
+      return { group, bodyGroup, ledMat };
+    }
+
+    const furMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.85 });
+    const faceMat = new THREE.MeshStandardMaterial({ color: 0xd6b08c, roughness: 0.78 });
+    const fezMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.6 });
+    const cymbalMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.25,
+      metalness: 0.9,
+    });
+    const tntMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.55 });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+
+    // Sitting furry body & little legs
+    this.addBox(bodyGroup, 0.16, 0.18, 0.13, furMat, 0, 0.13, 0);
+    this.addBox(bodyGroup, 0.055, 0.06, 0.11, furMat, -0.05, 0.035, 0.06);
+    this.addBox(bodyGroup, 0.055, 0.06, 0.11, furMat, 0.05, 0.035, 0.06);
+
+    // Round head, ears, snout & manic eyes
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 12), furMat);
+    head.position.set(0, 0.285, 0.01);
+    bodyGroup.add(head);
+
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), faceMat);
+    snout.scale.set(1.15, 0.85, 0.85);
+    snout.position.set(0, 0.268, 0.072);
+    bodyGroup.add(snout);
+
+    this.addCyl(bodyGroup, 0.028, 0.028, 0.018, 8, faceMat, -0.088, 0.29, 0.01, 0, 0, Math.PI / 2);
+    this.addCyl(bodyGroup, 0.028, 0.028, 0.018, 8, faceMat, 0.088, 0.29, 0.01, 0, 0, Math.PI / 2);
+
+    const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), eyeMat);
+    leftEye.position.set(-0.03, 0.305, 0.082);
+    bodyGroup.add(leftEye);
+    const rightEye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), eyeMat);
+    rightEye.position.set(0.03, 0.305, 0.082);
+    bodyGroup.add(rightEye);
+
+    const leftPupil = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 6), pupilMat);
+    leftPupil.position.set(-0.03, 0.305, 0.096);
+    bodyGroup.add(leftPupil);
+    const rightPupil = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 6), pupilMat);
+    rightPupil.position.set(0.03, 0.305, 0.096);
+    bodyGroup.add(rightPupil);
+
+    // Classic red fez hat + flashing red detonator LED beacon
+    this.addCyl(bodyGroup, 0.038, 0.052, 0.068, 10, fezMat, 0, 0.39, 0.005, 0, 0, 0);
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), ledMat);
+    led.position.set(0, 0.44, 0.005);
+    bodyGroup.add(led);
+
+    // Dynamite pack strapped to back
+    this.addCyl(bodyGroup, 0.02, 0.02, 0.13, 8, tntMat, -0.022, 0.15, -0.082, 0, 0, 0);
+    this.addCyl(bodyGroup, 0.02, 0.02, 0.13, 8, tntMat, 0.022, 0.15, -0.082, 0, 0, 0);
+
+    // Articulated clapping arms holding brass cymbals!
+    const leftArm = new THREE.Group();
+    leftArm.position.set(-0.09, 0.175, 0.03);
+    this.addBox(leftArm, 0.045, 0.045, 0.13, furMat, -0.01, 0, 0.055);
+    this.addCyl(leftArm, 0.062, 0.062, 0.01, 14, cymbalMat, 0.015, 0, 0.13, 0, 0, Math.PI / 2);
+    bodyGroup.add(leftArm);
+
+    const rightArm = new THREE.Group();
+    rightArm.position.set(0.09, 0.175, 0.03);
+    this.addBox(rightArm, 0.045, 0.045, 0.13, furMat, 0.01, 0, 0.055);
+    this.addCyl(rightArm, 0.062, 0.062, 0.01, 14, cymbalMat, -0.015, 0, 0.13, 0, 0, Math.PI / 2);
+    bodyGroup.add(rightArm);
+
+    return { group, bodyGroup, ledMat, leftArm, rightArm };
   }
 }

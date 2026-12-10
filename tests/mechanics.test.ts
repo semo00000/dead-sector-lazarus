@@ -4,13 +4,17 @@ import * as THREE from 'three';
 import { MAP_DATA, getZoneAt, getZoneDisplayName } from '../src/config/mapData';
 import { PERKS, PERK_LIST } from '../src/config/perks';
 import {
+  AMMO_MODS,
   MYSTERY_BOX_POOL,
   WEAPONS,
   createWeaponInstance,
+  getAmmoCacheCost,
+  getPapNextCost,
   getWeaponDamage,
   getWeaponDisplayName,
   getWeaponMagSize,
   getWeaponMaxReserve,
+  getWeaponPapTier,
   getWeaponPenetration,
   getWeaponRpm,
   getWeaponSplash,
@@ -26,6 +30,7 @@ import {
   ZombieManager,
   calculateRoundZombieCount,
   calculateZombieHealth,
+  getBossKindForRound,
   isHellhoundRoundNumber,
 } from '../src/engine/ZombieManager';
 import type {
@@ -105,6 +110,11 @@ function createAudioSpy(): AudioSpy {
     playKnifeHit: rec('playKnifeHit'),
     playHitmarker: rec('playHitmarker'),
     playExplosion: rec('playExplosion'),
+    playSlide: rec('playSlide'),
+    playArmorHit: rec('playArmorHit'),
+    playAmmoMod: rec('playAmmoMod'),
+    playMonkeyBomb: rec('playMonkeyBomb'),
+    playBossCue: rec('playBossCue'),
     playZombieGroan: rec('playZombieGroan'),
     playZombieAttack: rec('playZombieAttack'),
     playPlayerHurt: rec('playPlayerHurt'),
@@ -133,6 +143,9 @@ function createMockPlayerState(overrides: Partial<PlayerState> = {}): PlayerStat
     pitch: 0,
     hp: 100,
     maxHp: 100,
+    armor: 0,
+    maxArmor: 150,
+    hitGraceTimer: 0,
     stamina: 100,
     maxStamina: 100,
     points: 500,
@@ -140,15 +153,21 @@ function createMockPlayerState(overrides: Partial<PlayerState> = {}): PlayerStat
     isGrounded: true,
     isSprinting: false,
     isCrouching: false,
+    isSliding: false,
+    slideTimer: 0,
+    slideCooldown: 0,
     isAds: false,
     isDowned: false,
     reviveTimer: 0,
     quickReviveUses: 0,
     damageCooldown: 99,
     hurtFlash: 0,
+    armorFlash: 0,
     damageDirection: null,
     grenades: 2,
     maxGrenades: 4,
+    monkeyBombs: 0,
+    maxMonkeyBombs: 2,
     cookingGrenade: false,
     grenadeCookTime: 0,
     perks: new Set(),
@@ -433,8 +452,8 @@ describe('1. Map & Geometry Integrity (MAP_DATA, NavGrid)', () => {
 
     const spawn = MAP_DATA.playerSpawn;
 
-    // Barriers
-    expect(MAP_DATA.barriers.length).toBe(10);
+    // Barriers (14 across 6 sectors)
+    expect(MAP_DATA.barriers.length).toBe(14);
     for (const b of MAP_DATA.barriers) {
       expect(navGrid.isWalkable(b.insidePos.x, b.insidePos.z)).toBe(true);
       expect(getZoneAt(b.insidePos.x, b.insidePos.z)).toBe(b.zone);
@@ -460,13 +479,15 @@ describe('1. Map & Geometry Integrity (MAP_DATA, NavGrid)', () => {
       }
     }
 
-    // Hellhound spawns
-    expect(MAP_DATA.hellhoundSpawns.length).toBeGreaterThanOrEqual(16);
+    // Hellhound spawns across all 6 zones
+    expect(MAP_DATA.hellhoundSpawns.length).toBeGreaterThanOrEqual(24);
     const countsByZone: Record<ZoneId, number> = {
       courtyard: 0,
       armory: 0,
       corridor: 0,
       generator: 0,
+      reactor_yard: 0,
+      containment_lab: 0,
     };
     for (const sp of MAP_DATA.hellhoundSpawns) {
       expect(navGrid.isWalkable(sp.x, sp.z)).toBe(true);
@@ -478,6 +499,8 @@ describe('1. Map & Geometry Integrity (MAP_DATA, NavGrid)', () => {
     expect(countsByZone.armory).toBeGreaterThanOrEqual(4);
     expect(countsByZone.corridor).toBeGreaterThanOrEqual(4);
     expect(countsByZone.generator).toBeGreaterThanOrEqual(4);
+    expect(countsByZone.reactor_yard).toBeGreaterThanOrEqual(4);
+    expect(countsByZone.containment_lab).toBeGreaterThanOrEqual(4);
 
     // Door clearance: each doorway >= 3.6m wide, >= 3.4m tall, with NO static wall blocking below y=3.4
     for (const door of builtMap.doors) {
@@ -514,16 +537,20 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
     'stakeout',
     'ak74u',
     'stg44',
+    'ppsh41',
     'rpk',
+    'mg42',
     'galil',
     'l96a1',
     'raygun',
+    'raygun_mk2',
     'thundergun',
+    'wunderwaffe',
   ];
 
-  it('defines all 12 weapons with distinct PaP names, stronger PaP stats, and valid ballistics', () => {
+  it('defines all 16 weapons with distinct PaP names, stronger PaP stats, and valid ballistics', () => {
     const weaponIds = Object.keys(WEAPONS) as WeaponId[];
-    expect(weaponIds).toHaveLength(12);
+    expect(weaponIds).toHaveLength(16);
     expect(weaponIds.sort()).toEqual([...EXPECTED_IDS].sort());
 
     const papNames = new Set<string>();
@@ -542,9 +569,9 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
       expect(spec.papPenetration).toBeGreaterThanOrEqual(spec.penetration);
 
       // Reserve ammo increases on PaP for all conventional/wonder weapons;
-      // M1911 converts from pistol bullets (80) into 60 high-explosive Mustang & Sally grenades
+      // M1911 converts from pistol bullets (80) into 64 high-explosive Mustang & Sally grenades
       if (id === 'm1911') {
-        expect(spec.papMaxReserve).toBe(60);
+        expect(spec.papMaxReserve).toBe(64);
         expect(spec.papMagSize).toBeGreaterThan(spec.magSize);
       } else {
         expect(spec.papMaxReserve).toBeGreaterThan(spec.maxReserve);
@@ -576,7 +603,7 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
       expect(getWeaponDisplayName(std)).toBe(spec.name);
       expect(getWeaponDisplayName(pap)).toBe(spec.papName);
     }
-    expect(papNames.size).toBe(12);
+    expect(papNames.size).toBe(16);
   });
 
   it('upgrades M1911 into explosive Mustang & Sally where getWeaponSplash is non-null ONLY when upgraded', () => {
@@ -601,17 +628,22 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
     expect(rayPap!.damage).toBeGreaterThan(rayStd!.damage);
   });
 
-  it('includes Ray Gun and Thundergun in MYSTERY_BOX_POOL and excludes them from wall-buys', () => {
+  it('includes Ray Gun, Ray Gun Mk II, Thundergun, and Wunderwaffe in MYSTERY_BOX_POOL and excludes them from wall-buys', () => {
     expect(MYSTERY_BOX_POOL).toContain('raygun');
+    expect(MYSTERY_BOX_POOL).toContain('raygun_mk2');
     expect(MYSTERY_BOX_POOL).toContain('thundergun');
+    expect(MYSTERY_BOX_POOL).toContain('wunderwaffe');
     expect(WEAPONS.raygun.inMysteryBox).toBe(true);
     expect(WEAPONS.thundergun.inMysteryBox).toBe(true);
+    expect(WEAPONS.wunderwaffe.inMysteryBox).toBe(true);
     expect(WEAPONS.raygun.wallCost).toBeUndefined();
     expect(WEAPONS.thundergun.wallCost).toBeUndefined();
+    expect(WEAPONS.wunderwaffe.wallCost).toBeUndefined();
 
     const wallBuyIds = MAP_DATA.wallBuys.map((wb) => wb.weaponId);
     expect(wallBuyIds).not.toContain('raygun');
     expect(wallBuyIds).not.toContain('thundergun');
+    expect(wallBuyIds).not.toContain('wunderwaffe');
 
     // Every wall-buy in MAP_DATA maps to a real weapon with matching wallCost
     for (const wb of MAP_DATA.wallBuys) {
@@ -654,7 +686,7 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
     expect(dtShot.event!.directions).toHaveLength(2);
     expect(player.weapons[0].ammoInMag).toBe(WEAPONS.m14.magSize - 2);
 
-    // Speed Cola halves M14 reload time (2.1s -> 1.05s)
+    // Speed Cola halves M14 reload time
     expect(ws.startReload(player.weapons[0], true)).toBe(true);
     let finished = false;
     stepTime(1.15, 0.05, (dt) => {
@@ -681,21 +713,25 @@ describe('2. Weapons & Pack-a-Punch (WEAPONS, weapons.ts)', () => {
 // ============================================================================
 
 describe('3. Classic Wave & Health Scaling (ZombieManager.ts)', () => {
-  it('follows the classic CoD Zombies health formula and Hardcore 1.25x scaling', () => {
+  it('follows the rebalanced v2.0 health curve with Round-35 cap (5,500 HP) and Hardcore 1.25x scaling', () => {
     // Classic linear rounds 1..9
     expect(calculateZombieHealth(1, 'classic')).toBe(150);
     expect(calculateZombieHealth(2, 'classic')).toBe(250);
     expect(calculateZombieHealth(5, 'classic')).toBe(550);
     expect(calculateZombieHealth(9, 'classic')).toBe(950);
 
-    // Classic exponential rounds 10+: round(950 * 1.1^(r-9))
-    expect(calculateZombieHealth(10, 'classic')).toBe(1045);
-    expect(calculateZombieHealth(11, 'classic')).toBe(Math.round(950 * Math.pow(1.1, 2)));
-    expect(calculateZombieHealth(15, 'classic')).toBe(Math.round(950 * Math.pow(1.1, 6)));
-    expect(calculateZombieHealth(20, 'classic')).toBe(Math.round(950 * Math.pow(1.1, 11)));
+    // Smooth mid-game curve (10..25): round(950 * 1.085^(r-9))
+    expect(calculateZombieHealth(10, 'classic')).toBe(Math.round(950 * Math.pow(1.085, 1)));
+    expect(calculateZombieHealth(15, 'classic')).toBe(Math.round(950 * Math.pow(1.085, 6)));
+    expect(calculateZombieHealth(20, 'classic')).toBe(Math.round(950 * Math.pow(1.085, 11)));
 
-    // Hardcore 1.25x scaling across linear and exponential rounds
-    for (const r of [1, 2, 5, 9, 10, 15, 20]) {
+    // High-round cap at Round 35 = 5,500 HP (Classic) / 6,875 HP (Hardcore)
+    expect(calculateZombieHealth(35, 'classic')).toBe(5500);
+    expect(calculateZombieHealth(50, 'classic')).toBe(5500);
+    expect(calculateZombieHealth(50, 'hardcore')).toBe(6875);
+
+    // Hardcore 1.25x scaling across linear, mid, and capped rounds
+    for (const r of [1, 2, 5, 9, 10, 15, 20, 35, 50]) {
       const classicHp = calculateZombieHealth(r, 'classic');
       expect(calculateZombieHealth(r, 'hardcore')).toBe(Math.round(classicHp * 1.25));
     }
@@ -871,9 +907,15 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
     const zm = new ZombieManager(scene, MAP_DATA, navGrid);
     const audio = createAudioSpy();
 
-    // Round 26 (non-Hellhound) standard zombie has 4802 HP
-    const zHigh = spawnZombieForCombat(zm, 26, builtMap.barriers, audio);
-    expect(zHigh.hp).toBe(calculateZombieHealth(26, 'classic'));
+    // Round 31 (non-Hellhound, non-Boss) standard zombie has 4702 HP on v2.0 curve
+    const zHigh = spawnZombieForCombat(
+      zm,
+      31,
+      builtMap.barriers,
+      audio,
+      (z) => z.kind !== 'brute' && !z.isBoss
+    );
+    expect(zHigh.hp).toBe(calculateZombieHealth(31, 'classic'));
     expect(zHigh.hp).toBeGreaterThan(4000);
 
     const res = zm.damageZombieByRay(
@@ -892,8 +934,8 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
     expect(zHigh.hp).toBe(0);
     expect(zHigh.state).toBe('dying');
 
-    // High-round Hellhound (Round 25, >2000 HP) is also 1-shot killed by Insta-Kill
-    const hound = spawnZombieForCombat(zm, 25, builtMap.barriers, audio);
+    // High-round Hellhound (Round 30, 2161 HP > 2000) is also 1-shot killed by Insta-Kill
+    const hound = spawnZombieForCombat(zm, 30, builtMap.barriers, audio);
     expect(hound.kind).toBe('hellhound');
     expect(hound.hp).toBeGreaterThan(2000);
     const houndRes = zm.damageZombieByRay(
@@ -977,11 +1019,12 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
     const zm = new ZombieManager(scene, MAP_DATA, navGrid);
     const audio = createAudioSpy();
 
-    // Round 8 guarantees 1 Armored Brute
-    const brute = spawnZombieForCombat(zm, 8, builtMap.barriers, audio, (z) => z.kind === 'brute');
-    const baseHp = calculateZombieHealth(8, 'classic'); // 850
-    expect(brute.maxHp).toBe(Math.round(baseHp * 2.5));
-    expect(brute.armorHp).toBe(Math.round(baseHp * 0.8)); // 680
+    // Round 11 (non-boss, non-hellhound >= 10) guarantees 1 Armored Brute
+    const brute = spawnZombieForCombat(zm, 11, builtMap.barriers, audio, (z) => z.kind === 'brute');
+    const baseHp = calculateZombieHealth(11, 'classic'); // 1118
+    const expectedArmor = Math.round(baseHp * 0.55); // 615
+    expect(brute.maxHp).toBe(Math.round(baseHp * 2.1));
+    expect(brute.armorHp).toBe(expectedArmor);
 
     const headOrigin = new THREE.Vector3(0, 2.15, 12);
     const headDir = new THREE.Vector3(0, 0, -1);
@@ -992,9 +1035,9 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
     expect(shot1.results[0].isHeadshot).toBe(true);
     expect(shot1.results[0].damageDealt).toBe(60);
     expect(shot1.results[0].armorBroken).toBeUndefined();
-    expect(brute.armorHp).toBeCloseTo(680 - 230, 3);
+    expect(brute.armorHp).toBeCloseTo(expectedArmor - 230, 3);
 
-    // Heavy headshot (damage 250 * 2.0 = 500 raw -> drains 575 armor >= remaining 450) shatters helmet!
+    // Heavy headshot (damage 250 * 2.0 = 500 raw -> drains 575 armor >= remaining 385) shatters helmet!
     const shot2 = zm.damageZombieByRay(headOrigin, headDir, 30, 250, 2.0, 1, false, false, []);
     expect(shot2.results[0].isHeadshot).toBe(true);
     expect(shot2.results[0].armorBroken).toBe(true);
@@ -1095,11 +1138,11 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
 
     // Round completion & 5s between-round countdown -> nextRoundReady
     zm.reset('classic');
-    zm.startRound(5, unlocked, builtMap.barriers); // Round 5 Hellhound round (9 total, active cap 8)
+    zm.startRound(5, unlocked, builtMap.barriers); // Round 5 Hellhound round (9 total, active cap 6)
     stepTime(25.0, 0.1, (dt) => {
       zm.update(dt, new THREE.Vector3(0, 0, 12), false, unlocked, builtMap.barriers, [], audio);
-      // Clear once when we hit the 8-hellhound simultaneous cap so the 9th spawns cleanly
-      if (zm.getAliveCount() >= 8 && zm.zombiesToSpawn > 0) {
+      // Clear once when we hit the 6-hellhound simultaneous cap so remaining hounds spawn cleanly
+      if (zm.getAliveCount() >= 6 && zm.zombiesToSpawn > 0) {
         zm.killAllForNuke(false);
       }
     });
@@ -1142,14 +1185,17 @@ describe('4. Zombie Combat, Hitboxes, Crawlers, & Scoring (ZombieManager.ts)', (
 // ============================================================================
 
 describe('5. Player Economy, Perks, & Last Stand (PlayerController.ts, perks.ts)', () => {
-  it('defines all 5 Perk-a-Colas accurately and applies Juggernog (250 HP) & Stamin-Up (2x stamina)', () => {
-    expect(PERK_LIST).toHaveLength(5);
+  it('defines all 8 Perk-a-Colas accurately and applies Juggernog (250 HP) & Stamin-Up (2x stamina)', () => {
+    expect(PERK_LIST).toHaveLength(8);
     expect(PERKS.quick_revive.requiresPower).toBe(false);
     expect(PERKS.quick_revive.maxUsesSolo).toBe(3);
     expect(PERKS.juggernog.requiresPower).toBe(true);
     expect(PERKS.speed_cola.requiresPower).toBe(true);
     expect(PERKS.double_tap.requiresPower).toBe(true);
     expect(PERKS.stamin_up.requiresPower).toBe(true);
+    expect(PERKS.phd_slider.requiresPower).toBe(true);
+    expect(PERKS.deadshot.requiresPower).toBe(true);
+    expect(PERKS.mule_kick.requiresPower).toBe(true);
 
     const pc = new PlayerController(createFakeCanvas(), MAP_DATA.playerSpawn, 0);
     expect(pc.state.hp).toBe(100);
@@ -1196,14 +1242,14 @@ describe('5. Player Economy, Perks, & Last Stand (PlayerController.ts, perks.ts)
     for (let use = 1; use <= 3; use++) {
       pc.addPerk('quick_revive');
       const res = pc.takeDamage(999, threatPos, 'classic');
-      expect(res).toEqual({ downed: true, gameOver: false, hitApplied: true });
+      expect(res).toMatchObject({ downed: true, gameOver: false, hitApplied: true });
       expect(pc.state.isDowned).toBe(true);
       expect(pc.state.perks.has('quick_revive')).toBe(false);
       expect(pc.state.quickReviveUses).toBe(use);
 
       // Additional damage while downed is ignored
       const ignored = pc.takeDamage(50, threatPos, 'classic');
-      expect(ignored).toEqual({ downed: false, gameOver: false, hitApplied: false });
+      expect(ignored).toMatchObject({ downed: false, gameOver: false, hitApplied: false });
 
       // Complete self-revive
       pc.completeRevive();
@@ -1214,31 +1260,31 @@ describe('5. Player Economy, Perks, & Last Stand (PlayerController.ts, perks.ts)
     // Even if quick_revive were somehow added a 4th time, max 3 uses is strictly enforced
     pc.addPerk('quick_revive');
     const fourthDown = pc.takeDamage(999, threatPos, 'classic');
-    expect(fourthDown).toEqual({ downed: true, gameOver: true, hitApplied: true });
+    expect(fourthDown).toMatchObject({ downed: true, gameOver: true, hitApplied: true });
 
     // Fresh player without Quick Revive hits gameOver immediately on lethal hit
     pc.reset(MAP_DATA.playerSpawn, 0, 'classic');
     const noQrDown = pc.takeDamage(100, threatPos, 'classic');
-    expect(noQrDown).toEqual({ downed: true, gameOver: true, hitApplied: true });
+    expect(noQrDown).toMatchObject({ downed: true, gameOver: true, hitApplied: true });
   });
 
-  it('regenerates health only after 3.5s without taking damage', () => {
+  it('regenerates health after 3.0s without taking damage (2.1s with Quick Revive)', () => {
     const pc = new PlayerController(createFakeCanvas(), MAP_DATA.playerSpawn, 0);
     const threatPos = new THREE.Vector3(0, 0, 10);
 
     const hit = pc.takeDamage(60, threatPos, 'classic');
-    expect(hit).toEqual({ downed: false, gameOver: false, hitApplied: true });
+    expect(hit).toMatchObject({ downed: false, gameOver: false, hitApplied: true });
     expect(pc.state.hp).toBe(40);
     expect(pc.state.damageCooldown).toBe(0);
 
-    // Advance 3.4s: must NOT have started regenerating yet
-    stepTime(3.4, 0.1, (dt) => {
+    // Advance 2.8s: must NOT have started regenerating yet
+    stepTime(2.8, 0.1, (dt) => {
       pc.update(dt, [], true);
     });
     expect(pc.state.hp).toBe(40);
 
-    // Advance 0.5s more (now at 3.9s > 3.5s): HP must be actively recovering
-    stepTime(0.5, 0.1, (dt) => {
+    // Advance 0.6s more (now at 3.4s > 3.0s): HP must be actively recovering
+    stepTime(0.6, 0.1, (dt) => {
       pc.update(dt, [], true);
     });
     expect(pc.state.hp).toBeGreaterThan(40);
@@ -1252,8 +1298,8 @@ describe('5. Player Economy, Perks, & Last Stand (PlayerController.ts, perks.ts)
     });
     expect(pc.state.hp).toBe(hpAfterInterrupt);
 
-    // Wait past 3.5s + full regen window -> restored to exact maxHp (100)
-    stepTime(4.5, 0.1, (dt) => {
+    // Wait past 3.0s + full regen window -> restored to exact maxHp (100)
+    stepTime(4.2, 0.1, (dt) => {
       pc.update(dt, [], true);
     });
     expect(pc.state.hp).toBe(100);
@@ -1912,4 +1958,134 @@ describe('7. Interactables (Interactables.ts)', () => {
     expect(downedPrompt).toBeNull();
   });
 });
+
+// ============================================================================
+// 8. OPERATION OVERDRIVE v2.0 (Balance, Armor, Slide/Vents, 3-Tier PaP, Bosses)
+// ============================================================================
+
+describe('8. Operation Overdrive v2.0 (Armor, Slide, 3-Tier PaP, Ammo Mods & Bosses)', () => {
+  it('enforces Armor 60% absorption, 0.28s anti-windmill hit-grace, and PhD Slider explosive immunity', () => {
+    const pc = new PlayerController(createFakeCanvas(), MAP_DATA.playerSpawn, 0);
+    const threatPos = new THREE.Vector3(0, 0, 10);
+
+    // Refill 150 Armor and take 50 melee dmg -> 30 absorbed by armor, 20 to HP
+    expect(pc.refillArmor(150)).toBe(true);
+    expect(pc.state.armor).toBe(150);
+    const hit1 = pc.takeDamage(50, threatPos, 'classic', false);
+    expect(hit1.hitApplied).toBe(true);
+    expect(hit1.armorHit).toBe(true);
+    expect(pc.state.armor).toBe(120);
+    expect(pc.state.hp).toBe(80);
+
+    // Immediate duplicate melee hit within 0.28s hit-grace is ignored (anti-windmill!)
+    const windmill = pc.takeDamage(50, threatPos, 'classic', false);
+    expect(windmill.hitApplied).toBe(false);
+    expect(pc.state.hp).toBe(80);
+
+    // After 0.30s elapses, next hit applies normally
+    stepTime(0.3, 0.05, (dt) => pc.update(dt, [], true));
+    const hit2 = pc.takeDamage(50, threatPos, 'classic', false);
+    expect(hit2.hitApplied).toBe(true);
+
+    // PhD Slider grants 100% self-explosive immunity
+    pc.addPerk('phd_slider');
+    const hpBefore = pc.state.hp;
+    const expRes = pc.takeDamage(80, threatPos, 'classic', true);
+    expect(expRes.hitApplied).toBe(false);
+    expect(pc.state.hp).toBe(hpBefore);
+  });
+
+  it('scales 3-Tier Pack-a-Punch, Ammo Caches, and all 4 Elemental Ammo Mods accurately', () => {
+    const t0 = createWeaponInstance('ppsh41', false, 0);
+    const t1 = createWeaponInstance('ppsh41', true, 1);
+    const t2 = createWeaponInstance('ppsh41', true, 2);
+    const t3 = createWeaponInstance('ppsh41', true, 3, 'dead_wire');
+
+    expect(getWeaponPapTier(t0)).toBe(0);
+    expect(getWeaponPapTier(t3)).toBe(3);
+    expect(getPapNextCost(t0)).toBe(5000);
+    expect(getPapNextCost(t1)).toBe(12000);
+    expect(getPapNextCost(t2)).toBe(25000);
+    expect(getPapNextCost(t3)).toBeNull();
+
+    expect(getWeaponDamage(t1)).toBeGreaterThan(getWeaponDamage(t0));
+    expect(getWeaponDamage(t2)).toBeGreaterThan(getWeaponDamage(t1));
+    expect(getWeaponDamage(t3)).toBeGreaterThan(getWeaponDamage(t2));
+    expect(getWeaponDisplayName(t1)).toBe('The Reaper');
+    expect(getWeaponDisplayName(t2)).toBe('The Reaper II');
+    expect(getWeaponDisplayName(t3)).toBe('The Reaper III');
+
+    expect(getAmmoCacheCost(t0)).toBe(1000);
+    expect(getAmmoCacheCost(t3)).toBe(4500);
+    expect(Object.keys(AMMO_MODS).sort()).toEqual([
+      'cryofreeze',
+      'dead_wire',
+      'napalm_burst',
+      'shatter_blast',
+    ]);
+  });
+
+  it('schedules and spawns Panzer Soldat (R8/16) & Tesla Abomination (R12/28) with weakpoint crits and Boss HUD state', () => {
+    expect(getBossKindForRound(1)).toBeNull();
+    expect(getBossKindForRound(8)).toBe('panzer_soldat');
+    expect(getBossKindForRound(12)).toBe('tesla_abomination');
+    expect(getBossKindForRound(16)).toBe('panzer_soldat');
+    expect(getBossKindForRound(20)).toBeNull(); // Hellhound round precedence on multiples of 5
+    expect(getBossKindForRound(24)).toBe('panzer_soldat');
+    expect(getBossKindForRound(28)).toBe('tesla_abomination');
+
+    const { scene, navGrid } = buildTestMapAndNav();
+    const zm = new ZombieManager(scene, MAP_DATA, navGrid);
+    zm.reset('classic');
+    zm.round = 8;
+    const unlocked = new Set<ZoneId>(['courtyard', 'armory', 'generator', 'reactor_yard']);
+    const boss = zm.spawnBoss('panzer_soldat', new THREE.Vector3(0, 0, 12), unlocked);
+    expect(boss.isBoss).toBe(true);
+    expect(boss.kind).toBe('panzer_soldat');
+    expect(boss.armorHp).toBeGreaterThan(0);
+
+    const hud = zm.getActiveBossState();
+    expect(hud).not.toBeNull();
+    expect(hud!.kind).toBe('panzer_soldat');
+    expect(hud!.hp).toBe(boss.maxHp);
+
+    // Wunderwaffe chain lightning caps boss burst damage instead of 1-shotting bosses
+    const chain = zm.applyChainLightning(boss, 10, 99999, true, false);
+    expect(chain.results.length).toBeGreaterThanOrEqual(1);
+    expect(boss.hp).toBeGreaterThan(0);
+    expect(boss.stunTimer).toBeGreaterThan(0);
+  });
+
+  it('unlocks all 6 sectors (including Reactor Yard & Containment Lab) and seals crouch vents until sector doors open', () => {
+    const { builtMap, navGrid } = buildTestMapAndNav();
+    expect(MAP_DATA.zones).toHaveLength(6);
+    expect(builtMap.ventGrates).toHaveLength(2);
+    expect(builtMap.armorBenches).toHaveLength(2);
+    expect(builtMap.ammoCaches).toHaveLength(2);
+
+    // While all doors closed, both vent grates are active colliders
+    const closedCols = getActiveColliders(builtMap);
+    expect(closedCols.some((c) => c.doorId === 'door_armory_lab')).toBe(true);
+    expect(closedCols.some((c) => c.doorId === 'door_generator_reactor')).toBe(true);
+
+    // Open all 6 doors -> all 6 zones reachable and crouch vent grates drop cleanly
+    openDoorsById(
+      builtMap,
+      navGrid,
+      MAP_DATA.doors.map((d) => d.id)
+    );
+    expect(Array.from(navGrid.getReachableZones(builtMap.doors)).sort()).toEqual([
+      'armory',
+      'containment_lab',
+      'corridor',
+      'courtyard',
+      'generator',
+      'reactor_yard',
+    ]);
+    const openCols = getActiveColliders(builtMap);
+    expect(openCols.some((c) => c.doorId === 'door_armory_lab')).toBe(false);
+    expect(openCols.some((c) => c.doorId === 'door_generator_reactor')).toBe(false);
+  });
+});
+
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  AmmoModId,
   AnnouncementEvent,
   DifficultyMode,
   DoorRuntime,
@@ -7,6 +8,7 @@ import type {
   GameSettings,
   GameStats,
   HUDState,
+  PerkId,
   PowerUpType,
   WeaponId,
   ZoneId,
@@ -14,11 +16,15 @@ import type {
 } from '../types';
 import { MAP_DATA, getZoneAt, getZoneDisplayName } from '../config/mapData';
 import {
+  AMMO_MODS,
   WEAPONS,
   createWeaponInstance,
+  getAmmoCacheCost,
+  getPapNextCost,
   getWeaponDisplayName,
   getWeaponMagSize,
   getWeaponMaxReserve,
+  getWeaponPapTier,
 } from '../config/weapons';
 import {
   applyLoadedAssets,
@@ -33,11 +39,16 @@ import { loadGameAssets, type LoadedAssets } from './AssetLoader';
 import { NavGrid } from './Pathfinding';
 import { PlayerController } from './PlayerController';
 import { WeaponSystem } from './WeaponSystem';
-import { ZombieManager, isHellhoundRoundNumber } from './ZombieManager';
+import {
+  ZombieManager,
+  getBossKindForRound,
+  isHellhoundRoundNumber,
+  type BossKind,
+} from './ZombieManager';
 import { VFXManager } from './VFXManager';
 import { PowerUpManager } from './PowerUpManager';
 import { InteractablesManager } from './Interactables';
-import { PERKS } from '../config/perks';
+import { PERKS, PERK_LIST } from '../config/perks';
 import { AudioEngine } from '../audio/AudioEngine';
 import { HUDManager } from '../ui/HUDManager';
 import { NeuralNet, getTotalParamCount } from '../ai/NeuralNet';
@@ -65,6 +76,11 @@ export interface ZombiesDebugAPI {
     round: number;
     hp: number;
     maxHp: number;
+    armor: number;
+    maxArmor: number;
+    isCrouching: boolean;
+    isSliding: boolean;
+    monkeyBombs: number;
     points: number;
     zone: ZoneId;
     position: { x: number; y: number; z: number };
@@ -73,7 +89,15 @@ export interface ZombiesDebugAPI {
     powerOn: boolean;
     zombiesAlive: number;
     zombiesRemaining: number;
-    weapons: Array<{ id: WeaponId; upgraded: boolean; mag: number; reserve: number }>;
+    activeBoss: ReturnType<ZombieManager['getActiveBossState']>;
+    weapons: Array<{
+      id: WeaponId;
+      upgraded: boolean;
+      papTier: 0 | 1 | 2 | 3;
+      ammoMod: AmmoModId;
+      mag: number;
+      reserve: number;
+    }>;
     perks: string[];
     unlockedZones: ZoneId[];
     promptLabel: string | null;
@@ -101,7 +125,12 @@ export interface ZombiesDebugAPI {
   grantPoints(amount: number): void;
   teleport(x: number, z: number, yaw?: number): void;
   setPower(on: boolean): void;
-  giveWeapon(id: WeaponId, upgraded?: boolean): void;
+  giveWeapon(id: WeaponId, upgraded?: boolean, papTier?: 0 | 1 | 2 | 3, ammoMod?: AmmoModId): void;
+  givePerk(id: PerkId): void;
+  giveArmor(amount?: number): void;
+  giveMonkeyBombs(count?: number): void;
+  openAllDoors(): void;
+  spawnBoss(kind: BossKind): void;
   jumpToRound(round: number): void;
   spawnPowerUp(type: PowerUpType): void;
   triggerGameOver(): void;
@@ -171,6 +200,12 @@ export class GameEngine {
   private lastUpdateMs = 0;
   private lastRenderMs = 0;
 
+  // v2.0 Combat & Boss runtime timers
+  private ammoModCooldown = 0;
+  private phdSlideBlastTriggered = false;
+  private monkeyJingleTimer = 0;
+  private bossFlameSfxTimer = 0;
+
   // Project Lazarus — Neural Network AI Pilot & Online Evolution
   private aiBundle: TrainedBrainBundle;
   private activeBrainMeta: NeuralNetJSON;
@@ -186,7 +221,7 @@ export class GameEngine {
   private aiStuckLevel = 0;
   private aiZombieVelCache = new Map<number, { x: number; z: number; vx: number; vz: number }>();
   private lastAiTactics: DiscoveredTacticId[] = [];
-  private lastAiThought = 'Neural Pilot Standby';
+  private lastAiThought = 'AI Pilot Standby';
   private liveGenCount = 0;
   private isAutoEvolving = false;
   private autoEvolveTimer = 0;
@@ -231,7 +266,7 @@ export class GameEngine {
       this.settings.fov,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.08,
-      120
+      140
     );
 
     this.audio = new AudioEngine();
@@ -306,7 +341,7 @@ export class GameEngine {
       this.weaponSystem.syncActiveWeapon(this.playerController.state.weapons[0]);
     }
 
-    // Asynchronously load Nano Banana PBR textures & Blender 4.0.2 GLB 3D models
+    // Asynchronously load PBR textures & Blender 4.0.2 GLB 3D models
     loadGameAssets().then((assets) => {
       if (this.disposed) return;
       if (this.isSoftwareGl) {
@@ -325,6 +360,9 @@ export class GameEngine {
         flatten(assets.textures.zombieSkin);
         flatten(assets.textures.zombieCoat);
         flatten(assets.textures.papFaceplate);
+        flatten(assets.textures.bossPanzerArmor);
+        flatten(assets.textures.labTile);
+        flatten(assets.textures.helipadAsphalt);
         Object.values(assets.textures.perks).forEach(flatten);
       }
       this.loadedAssets = assets;
@@ -387,6 +425,7 @@ export class GameEngine {
       kills: 0,
       headshots: 0,
       meleeKills: 0,
+      bossKills: 0,
       shotsFired: 0,
       shotsHit: 0,
       doorsOpened: 0,
@@ -434,6 +473,10 @@ export class GameEngine {
     this.hitmarkerAlpha = 0;
     this.hitmarkerType = 'none';
     this.nukeFlash = 0;
+    this.ammoModCooldown = 0;
+    this.phdSlideBlastTriggered = false;
+    this.monkeyJingleTimer = 0;
+    this.bossFlameSfxTimer = 0;
     this.currentPrompt = null;
     this.wasPointerLocked = false;
 
@@ -448,7 +491,7 @@ export class GameEngine {
     this.lastAiTactics = [];
     this.lastAiThought = withAI
       ? `${this.activeBrainMeta.name} deployed — scanning perimeter`
-      : 'Human Control — press [TAB] for Neural Pilot';
+      : 'Human Control — press [TAB] for AI Pilot';
     this.neuralNet.resetMemory();
     this.neuralOverlay.setVisible(withAI);
 
@@ -459,13 +502,12 @@ export class GameEngine {
     if (withAI) {
       this.playerController.exitPointerLock();
       this.pushAnnouncement({
-        title: `NEURAL PILOT: ${this.activeBrainMeta.name.toUpperCase()}`,
-        subtitle: `GEN ${this.activeBrainMeta.generation} // ${getTotalParamCount().toLocaleString()} WEIGHTS — [TAB] TO TAKE OVER`,
+        title: `AI PILOT: ${this.activeBrainMeta.name.toUpperCase()}`,
+        subtitle: `GEN ${this.activeBrainMeta.generation} • ${getTotalParamCount().toLocaleString()} WEIGHTS — [TAB] TO TAKE OVER`,
         accent: 'cyan',
         duration: 3.5,
       });
     } else {
-      // Request pointer lock cleanly (browser may allow or gracefully stay in fallback look mode)
       this.playerController.requestPointerLock();
     }
     this.pushHUDState();
@@ -678,19 +720,50 @@ export class GameEngine {
       });
     }
 
-    // Pack-a-Punch
+    // Pack-a-Punch (supports Tier I -> II -> III)
     if (this.powerOn && this.unlockedZones.has(MAP_DATA.packAPunch.zone)) {
+      const nextPapCost = getPapNextCost(activeWeapon);
       const canPap =
         this.interactables.packAPunch.state === 'ready' ||
-        (this.interactables.packAPunch.state === 'idle' && !activeWeapon.upgraded);
+        (this.interactables.packAPunch.state === 'idle' && nextPapCost !== null);
       if (canPap) {
         interactables.push({
           x: MAP_DATA.packAPunch.x,
           z: MAP_DATA.packAPunch.z,
-          cost: this.interactables.packAPunch.state === 'ready' ? 0 : MAP_DATA.packAPunch.cost,
+          cost: this.interactables.packAPunch.state === 'ready' ? 0 : nextPapCost ?? MAP_DATA.packAPunch.cost,
           priority: this.interactables.packAPunch.state === 'ready' ? 0.99 : 0.95,
           canUseNow: true,
           zone: MAP_DATA.packAPunch.zone,
+        });
+      }
+    }
+
+    // Armor & Tactical Benches
+    for (const bench of MAP_DATA.armorBenches) {
+      if (!this.unlockedZones.has(bench.zone)) continue;
+      if (p.armor < p.maxArmor * 0.5) {
+        interactables.push({
+          x: bench.x,
+          z: bench.z,
+          cost: 1000,
+          priority: 0.84,
+          canUseNow: true,
+          zone: bench.zone,
+        });
+      }
+    }
+
+    // Ammo Cache Crates
+    for (const cache of MAP_DATA.ammoCaches) {
+      if (!this.unlockedZones.has(cache.zone)) continue;
+      if (activeWeapon.reserveAmmo < maxReserve * 0.35) {
+        interactables.push({
+          x: cache.x,
+          z: cache.z,
+          cost: getAmmoCacheCost(activeWeapon),
+          priority: 0.78,
+          canUseNow: true,
+          zone: cache.zone,
         });
       }
     }
@@ -701,12 +774,13 @@ export class GameEngine {
       const owned = p.weapons.find((w) => w.id === wb.weaponId);
       const cost = owned ? (owned.upgraded ? 4500 : Math.floor(wb.cost / 2)) : wb.cost;
       const lowAmmo = owned ? owned.reserveAmmo < getWeaponMaxReserve(owned) * 0.45 : true;
+      const maxSlots = p.perks.has('mule_kick') ? 3 : 2;
       if (!owned || lowAmmo) {
         interactables.push({
           x: wb.x,
           z: wb.z,
           cost,
-          priority: owned ? 0.55 : p.weapons.length < 2 ? 0.78 : 0.45,
+          priority: owned ? 0.55 : p.weapons.length < maxSlots ? 0.78 : 0.45,
           canUseNow: true,
           zone: wb.zone,
         });
@@ -782,9 +856,13 @@ export class GameEngine {
           ? z.position.y + 0.72
           : z.kind === 'crawler'
             ? z.position.y + 0.44
-            : z.kind === 'brute'
-              ? z.position.y + 2.08
-              : z.position.y + 1.64;
+            : z.kind === 'panzer_soldat'
+              ? z.position.y + 2.15
+              : z.kind === 'tesla_abomination'
+                ? z.position.y + 2.32
+                : z.kind === 'brute'
+                  ? z.position.y + 2.08
+                  : z.position.y + 1.64;
       zSnaps.push({
         x: z.position.x,
         y: z.position.y,
@@ -854,6 +932,7 @@ export class GameEngine {
   private beginRound(round: number): void {
     this.stats.round = round;
     const isDog = isHellhoundRoundNumber(round);
+    const bossKind = getBossKindForRound(round);
     this.playerController.state.barrierRepairPointsThisRound = 0;
 
     if (round > 1) {
@@ -870,15 +949,25 @@ export class GameEngine {
 
     if (isDog) {
       this.pushAnnouncement({
-        title: 'FETCH ME THEIR SOULS!',
+        title: 'FETCH ME THEIR SOULS',
         subtitle: `ROUND ${round} — HELLHOUND SWARM`,
+        accent: 'blood',
+        duration: 4.0,
+      });
+    } else if (bossKind) {
+      this.pushAnnouncement({
+        title: `ROUND ${round}`,
+        subtitle:
+          bossKind === 'panzer_soldat'
+            ? 'HEAVY SIGNAL DETECTED — PANZER SOLDAT INBOUND'
+            : 'HIGH VOLTAGE SURGE — TESLA ABOMINATION INBOUND',
         accent: 'blood',
         duration: 4.0,
       });
     } else {
       this.pushAnnouncement({
         title: `ROUND ${round}`,
-        subtitle: round === 1 ? 'SURVIVE THE DEAD SECTOR' : 'THE HORDE GROWS STRONGER',
+        subtitle: round === 1 ? 'SURVIVE BUNKER 04' : 'THE HORDE GROWS STRONGER',
         accent: 'blood',
         duration: 3.0,
       });
@@ -1106,19 +1195,55 @@ export class GameEngine {
     const player = this.playerController.state;
     player.currentZone = getZoneAt(player.position.x, player.position.z);
 
+    this.ammoModCooldown = Math.max(0, this.ammoModCooldown - dt);
+    this.bossFlameSfxTimer = Math.max(0, this.bossFlameSfxTimer - dt);
+
+    // Tactical Slide SFX & PhD Slider shockwave trigger
+    if (input.slideJustStarted) {
+      this.audio.playSlide();
+      this.phdSlideBlastTriggered = false;
+      this.vfx.spawnSparks(player.position.clone().add(new THREE.Vector3(0, 0.15, 0)), 5);
+    }
+    if (!player.isSliding) {
+      this.phdSlideBlastTriggered = false;
+    } else if (player.perks.has('phd_slider') && !this.phdSlideBlastTriggered) {
+      const hitNearby = this.zombieManager.zombies.some(
+        (z) =>
+          !z.countedDead &&
+          z.state !== 'dying' &&
+          Math.hypot(z.position.x - player.position.x, z.position.z - player.position.z) <= 1.65
+      );
+      if (hitNearby) {
+        this.phdSlideBlastTriggered = true;
+        this.audio.playExplosion();
+        this.vfx.spawnShockwaveRing(player.position, 4.0, 0xa855f7);
+        this.vfx.spawnExplosion(player.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 3.2, 0xa855f7);
+        const phdDmg = 450 + this.zombieManager.round * 95;
+        const phdRes = this.zombieManager.damageZombiesInRadius(
+          player.position,
+          4.0,
+          phdDmg,
+          this.powerUpManager.isActive('insta_kill'),
+          this.powerUpManager.isActive('double_points'),
+          false,
+          14.5
+        );
+        for (const r of phdRes) {
+          this.processDamageResult(r, false, r.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
+        }
+      }
+    }
+
     // Quick Revive solo self-revive countdown
     if (player.isDowned) {
       player.reviveTimer += dt;
       if (player.reviveTimer >= REVIVE_DURATION) {
-        player.isDowned = false;
-        player.reviveTimer = 0;
-        player.hp = player.maxHp;
-        player.hurtFlash = 0;
+        this.playerController.completeRevive();
         this.zombieManager.knockbackNear(player.position, 7.5, 16);
         this.vfx.spawnExplosion(player.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 5.0, 0x38bdf8);
         this.audio.playPowerUp('max_ammo');
         this.pushAnnouncement({
-          title: 'REVIVED!',
+          title: 'REVIVED',
           subtitle: 'QUICK REVIVE EXPENDED',
           accent: 'cyan',
           duration: 2.5,
@@ -1126,7 +1251,7 @@ export class GameEngine {
       }
     }
 
-    // Active weapon & camera ADS FOV
+    // Active weapon & camera ADS / Slide FOV
     const activeWeapon = player.weapons[player.activeWeaponIndex];
     const activeSpec = activeWeapon ? WEAPONS[activeWeapon.id] : WEAPONS.m1911;
     this.playerController.applyCameraTransform(
@@ -1136,7 +1261,7 @@ export class GameEngine {
       dt
     );
 
-    // Weapon switching
+    // Weapon switching (supports 2 slots or 3 with Mule Kick)
     if (player.weapons.length > 1) {
       let desiredSlot: number | null = null;
       if (input.switchSlot !== null && input.switchSlot < player.weapons.length) {
@@ -1175,6 +1300,23 @@ export class GameEngine {
       }
     }
 
+    // Tactical Monkey Bomb throw ([T])
+    if (input.wantsMonkeyBomb && !player.isDowned && player.monkeyBombs > 0) {
+      player.monkeyBombs = Math.max(0, player.monkeyBombs - 1);
+      const eye = this.playerController.getEyePosition();
+      const fwd = this.playerController.getForwardDirection();
+      this.weaponSystem.throwMonkeyBomb(eye, fwd, this.scene);
+      this.audio.playMonkeyBomb('throw');
+      this.monkeyJingleTimer = 0.55;
+    }
+    if (this.weaponSystem.getActiveMonkeyBombPosition()) {
+      this.monkeyJingleTimer -= dt;
+      if (this.monkeyJingleTimer <= 0) {
+        this.audio.playMonkeyBomb('jingle');
+        this.monkeyJingleTimer = 1.25;
+      }
+    }
+
     // Frag Grenade cooking & throwing
     if (!player.isDowned) {
       if (input.wantsGrenadeHold && player.grenades > 0 && !player.cookingGrenade) {
@@ -1198,14 +1340,20 @@ export class GameEngine {
       player.grenadeCookTime = 0;
     }
 
-    // Firing
-    if (activeWeapon && (input.wantsFire || input.fireJustPressed)) {
+    // Firing (including pending Ray Gun Mark II 3-round burst follow-up bolts)
+    if (
+      activeWeapon &&
+      (input.wantsFire || input.fireJustPressed || this.weaponSystem.hasPendingBurst())
+    ) {
       const fireAttempt = this.weaponSystem.tryFire(
         player,
         this.camera,
         input.wantsFire,
         input.fireJustPressed,
-        player.perks.has('double_tap')
+        player.perks.has('double_tap'),
+        this.playerController.getStanceSpreadMultiplier(),
+        this.playerController.getStanceRecoilMultiplier(),
+        player.perks.has('deadshot')
       );
       if (fireAttempt.dryFire) {
         this.audio.playDryFire();
@@ -1220,7 +1368,7 @@ export class GameEngine {
       }
     }
 
-    // Update WeaponSystem (reload completion, grenade physics & detonations)
+    // Update WeaponSystem (reload completion, frag grenades & Monkey Bomb detonations)
     const wsResult = this.weaponSystem.update(dt, player, moveSpeedRatio, this.scene, colliders);
     if (wsResult.reloadFinished) {
       this.audio.playReload('end');
@@ -1244,7 +1392,7 @@ export class GameEngine {
       }
     }
 
-    // Grenade detonations
+    // Frag Grenade detonations
     for (const det of wsResult.detonations) {
       this.audio.playExplosion();
       this.vfx.spawnExplosion(det.position, det.radius, 0xff7722);
@@ -1260,17 +1408,36 @@ export class GameEngine {
       for (const r of results) {
         this.processDamageResult(r, false, r.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
       }
-      // Self-damage check if player stood right on grenade
+      // Self-damage check (blocked completely by PhD Slider!)
       const distPlayer = det.position.distanceTo(player.position);
       if (distPlayer < det.radius * 0.7) {
         const selfDmg = Math.round((1 - distPlayer / (det.radius * 0.7)) * 45);
         if (selfDmg > 0) {
-          this.applyPlayerHit(selfDmg, det.position);
+          this.applyPlayerHit(selfDmg, det.position, true);
         }
       }
     }
 
-    // Update Interactables (Doors, Barriers, Wall-Buys, Perks, Mystery Box, Power, PaP)
+    // Monkey Bomb detonations
+    for (const det of wsResult.monkeyDetonations) {
+      this.audio.playMonkeyBomb('detonate');
+      this.vfx.spawnExplosion(det.position, det.radius, 0xffaa22);
+      this.vfx.spawnShockwaveRing(det.position, det.radius, 0xfacc15);
+      const results = this.zombieManager.damageZombiesInRadius(
+        det.position,
+        det.radius,
+        det.damage,
+        this.powerUpManager.isActive('insta_kill'),
+        this.powerUpManager.isActive('double_points'),
+        true,
+        14.0
+      );
+      for (const r of results) {
+        this.processDamageResult(r, false, r.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
+      }
+    }
+
+    // Update Interactables (Doors, Barriers, Wall-Buys, Perks, Mystery Box, Power, 3-Tier PaP, Armor Benches, Ammo Caches)
     this.currentPrompt = this.interactables.update(
       dt,
       {
@@ -1303,6 +1470,15 @@ export class GameEngine {
             this.weaponSystem.syncActiveWeapon(cur);
           }
         },
+        onAmmoCacheRefill: () => {
+          this.weaponSystem.cancelReload();
+        },
+        onAmmoModApplied: () => {
+          const cur = player.weapons[player.activeWeaponIndex];
+          if (cur) {
+            this.weaponSystem.syncActiveWeapon(cur);
+          }
+        },
         onPointsPopup: (amount, label, negative) => {
           this.hud.pushPointEvent(amount, label, negative);
         },
@@ -1315,7 +1491,7 @@ export class GameEngine {
       input.interactHeld
     );
 
-    // Update Zombies
+    // Update Zombies & Multi-Phase Bosses
     const zUpdate = this.zombieManager.update(
       dt,
       player.position,
@@ -1323,11 +1499,86 @@ export class GameEngine {
       this.unlockedZones,
       this.builtMap.barriers,
       colliders,
-      this.audio
+      this.audio,
+      {
+        monkeyBombPos: this.weaponSystem.getActiveMonkeyBombPosition(),
+        playerEyeY: this.playerController.getEyePosition().y,
+      }
     );
 
     for (const hit of zUpdate.playerHits) {
-      this.applyPlayerHit(hit.damage, hit.from);
+      this.applyPlayerHit(hit.damage, hit.from, false);
+    }
+
+    // Boss Spawn & Special Attack VFX / Audio
+    if (zUpdate.bossSpawnedKind) {
+      this.audio.playBossCue('spawn');
+      this.pushAnnouncement({
+        title:
+          zUpdate.bossSpawnedKind === 'panzer_soldat'
+            ? 'PANZER SOLDAT'
+            : 'TESLA ABOMINATION',
+        subtitle:
+          zUpdate.bossSpawnedKind === 'panzer_soldat'
+            ? 'KRIEG-09 DEPLOYED — TARGET VISOR & CHEST CORE'
+            : 'SUBJECT ZERO DEPLOYED — BAIT CHARGE INTO PILLARS',
+        accent: 'blood',
+        duration: 4.0,
+      });
+    }
+
+    for (const bev of zUpdate.bossEvents) {
+      switch (bev.type) {
+        case 'flamethrower':
+          this.vfx.spawnFlamethrowerBurst(bev.from, bev.dir, bev.range);
+          if (this.bossFlameSfxTimer <= 0) {
+            this.audio.playBossCue('flamethrower');
+            this.bossFlameSfxTimer = 0.55;
+          }
+          break;
+        case 'leap_telegraph':
+          this.vfx.spawnGroundTelegraph(bev.pos, bev.radius, bev.duration, 0xef4444);
+          this.audio.playBossCue('jetpack');
+          break;
+        case 'leap_impact':
+          this.vfx.spawnShockwaveRing(bev.pos, bev.radius, 0xf97316);
+          this.vfx.spawnExplosion(bev.pos, bev.radius * 0.7, 0xff6622);
+          this.audio.playExplosion();
+          break;
+        case 'beam_charge':
+          this.audio.playBossCue('beam');
+          break;
+        case 'beam_fire':
+          this.vfx.spawnLightningChain([bev.from, bev.to], 0x38bdf8);
+          break;
+        case 'boss_stagger':
+          this.audio.playBossCue('stagger');
+          this.vfx.spawnArmorSparks(bev.pos);
+          this.pushAnnouncement({
+            title: 'WEAKPOINT EXPOSED',
+            subtitle:
+              bev.kind === 'panzer_soldat'
+                ? 'FACEPLATE SHATTERED — DEAL CRITICAL DAMAGE'
+                : 'ABOMINATION STUNNED — HIT DORSAL CRYSTALS',
+            accent: 'cyan',
+            duration: 2.5,
+          });
+          break;
+        case 'phase_enrage':
+          this.audio.playBossCue('charge');
+          this.vfx.spawnShockwaveRing(bev.pos, 5.0, 0x38bdf8);
+          this.pushAnnouncement({
+            title: 'PHASE II ENRAGED',
+            subtitle: 'SUBJECT ZERO OVERCHARGED',
+            accent: 'blood',
+            duration: 2.8,
+          });
+          break;
+      }
+    }
+
+    for (const ek of zUpdate.elementalKillResults) {
+      this.processDamageResult(ek, false, ek.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
     }
 
     if (zUpdate.barrierTornPositions.length > 0) {
@@ -1388,6 +1639,8 @@ export class GameEngine {
             b.planks = b.maxPlanks;
             syncBarrierPlanks(b);
           }
+          // Modern CoD Zombies Carpenter also repairs player Armor Vest!
+          this.playerController.refillArmor(150);
         },
         onFireSaleStart: () => {
           this.interactables.setFireSale(true);
@@ -1423,19 +1676,28 @@ export class GameEngine {
     const instaKill = this.powerUpManager.isActive('insta_kill');
     const doublePoints = this.powerUpManager.isActive('double_points');
     const player = this.playerController.state;
+    const hasDeadshot = player.perks.has('deadshot');
 
     this.audio.playGunshot(ev.spec.weaponClass, ev.weapon.upgraded);
     this.stats.shotsFired++;
 
-    const flashColor = ev.isWonderRay
-      ? ev.weapon.upgraded
-        ? 0xff2266
-        : 0x33ff66
-      : ev.isThundergun
-        ? 0x88eeff
-        : ev.weapon.upgraded
-          ? 0x38bdf8
-          : 0xffb347;
+    const papColor =
+      ev.papTier === 3 ? 0xfbbf24 : ev.papTier === 2 ? 0xc084fc : 0x38bdf8;
+    const flashColor = ev.isWunderwaffe
+      ? 0x67e8f9
+      : ev.isRayGunMk2
+        ? ev.weapon.upgraded
+          ? 0xf43f5e
+          : 0x22c55e
+        : ev.isWonderRay
+          ? ev.weapon.upgraded
+            ? 0xff2266
+            : 0x33ff66
+          : ev.isThundergun
+            ? 0x88eeff
+            : ev.weapon.upgraded
+              ? papColor
+              : 0xffb347;
     this.vfx.spawnMuzzleFlash(ev.muzzleWorldPos, flashColor);
 
     // 1. Thundergun Cone Blast
@@ -1461,7 +1723,44 @@ export class GameEngine {
       return;
     }
 
-    // 2. Ray Gun / Pack-a-Punched Explosive Plasma (Mustang & Sally)
+    // 2. Wunderwaffe DG-2 Chain Lightning Wonder Weapon
+    if (ev.isWunderwaffe) {
+      const dir = ev.directions[0];
+      const rayRes = this.zombieManager.damageZombieByRay(
+        ev.origin,
+        dir,
+        ev.range,
+        10, // initial tag; chain lightning applies full lethal bolt
+        1.0,
+        1,
+        false,
+        doublePoints,
+        colliders,
+        false
+      );
+      if (rayRes.results.length > 0) {
+        this.stats.shotsHit++;
+        const firstZ = rayRes.results[0].zombie;
+        const chain = this.zombieManager.applyChainLightning(
+          firstZ,
+          ev.chainTargets || 10,
+          ev.damage,
+          true,
+          doublePoints
+        );
+        this.vfx.spawnLightningChain([ev.muzzleWorldPos.clone(), ...chain.arcPoints], 0x67e8f9);
+        for (const r of chain.results) {
+          this.processDamageResult(r, false, r.zombie.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
+        }
+      } else {
+        const endPt =
+          rayRes.hitPoint ?? ev.origin.clone().addScaledVector(dir, Math.min(ev.range, 42));
+        this.vfx.spawnLightningChain([ev.muzzleWorldPos.clone(), endPt], 0x67e8f9);
+      }
+      return;
+    }
+
+    // 3. Ray Gun / Pack-a-Punched Explosive Plasma (Mustang & Sally)
     if (ev.splash && (ev.isWonderRay || ev.weapon.upgraded)) {
       let anyHit = false;
       for (const dir of ev.directions) {
@@ -1474,7 +1773,8 @@ export class GameEngine {
           1,
           instaKill,
           doublePoints,
-          colliders
+          colliders,
+          hasDeadshot
         );
         const impact =
           rayRes.hitPoint ??
@@ -1507,12 +1807,12 @@ export class GameEngine {
           this.processDamageResult(sr, false, sr.zombie.position.clone().add(new THREE.Vector3(0, 0.9, 0)));
         }
 
-        // Mild point-blank self-splash risk (classic Ray Gun feel!)
+        // Mild point-blank self-splash risk (100% immune with PhD Slider!)
         const selfDist = impact.distanceTo(player.position);
         if (selfDist < 2.2) {
           const selfDmg = Math.round((1 - selfDist / 2.2) * 24);
           if (selfDmg > 2) {
-            this.applyPlayerHit(selfDmg, impact);
+            this.applyPlayerHit(selfDmg, impact, true);
           }
         }
       }
@@ -1520,9 +1820,16 @@ export class GameEngine {
       return;
     }
 
-    // 3. Ballistic Weapons (Bullets & Shotgun Pellets)
+    // 4. Ballistic Weapons & Ray Gun Mark II Hyper-Burst Piercing Lasers
     let anyPelletHit = false;
-    const tracerColor = ev.weapon.upgraded ? 0x38bdf8 : 0xffdf85;
+    let firstHitZombie: ZombieDamageResult['zombie'] | null = null;
+    const tracerColor = ev.isRayGunMk2
+      ? ev.weapon.upgraded
+        ? 0xf43f5e
+        : 0x22c55e
+      : ev.weapon.upgraded
+        ? papColor
+        : 0xffdf85;
 
     for (const dir of ev.directions) {
       const rayRes = this.zombieManager.damageZombieByRay(
@@ -1534,17 +1841,23 @@ export class GameEngine {
         ev.penetration,
         instaKill,
         doublePoints,
-        colliders
+        colliders,
+        hasDeadshot
       );
 
       const endPoint =
         rayRes.hitPoint ?? ev.origin.clone().addScaledVector(dir, Math.min(ev.range, 55));
 
-      this.vfx.spawnTracer(ev.muzzleWorldPos, endPoint, tracerColor);
+      if (ev.isRayGunMk2) {
+        this.vfx.spawnRayBolt(ev.muzzleWorldPos, endPoint, ev.weapon.upgraded);
+      } else {
+        this.vfx.spawnTracer(ev.muzzleWorldPos, endPoint, tracerColor);
+      }
 
       if (rayRes.results.length > 0) {
         anyPelletHit = true;
         for (const r of rayRes.results) {
+          if (!firstHitZombie) firstHitZombie = r.zombie;
           const hitPos = r.zombie.position
             .clone()
             .add(new THREE.Vector3(0, r.isHeadshot ? r.zombie.bodyHeight * 0.88 : r.zombie.bodyHeight * 0.55, 0));
@@ -1552,6 +1865,33 @@ export class GameEngine {
         }
       } else if (rayRes.hitWorld && rayRes.hitPoint) {
         this.vfx.spawnSparks(rayRes.hitPoint, 4);
+      }
+    }
+
+    // Elemental Ammo Mod proc check
+    if (firstHitZombie && ev.ammoMod !== 'none' && this.ammoModCooldown <= 0) {
+      const modSpec = AMMO_MODS[ev.ammoMod];
+      this.ammoModCooldown = modSpec.cooldown;
+      this.audio.playAmmoMod(ev.ammoMod);
+      const proc = this.zombieManager.applyElementalStatus(
+        firstHitZombie,
+        ev.ammoMod,
+        this.zombieManager.round,
+        doublePoints
+      );
+      if (proc.arcPoints && proc.arcPoints.length >= 2) {
+        this.vfx.spawnLightningChain(proc.arcPoints, modSpec.colorNum);
+      }
+      if (proc.shockwavePos) {
+        this.vfx.spawnShockwaveRing(proc.shockwavePos, 3.6, modSpec.colorNum);
+        this.vfx.spawnArmorSparks(proc.shockwavePos.clone().add(new THREE.Vector3(0, 1.0, 0)));
+      } else if (ev.ammoMod === 'cryofreeze') {
+        this.vfx.spawnArmorSparks(firstHitZombie.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
+      } else if (ev.ammoMod === 'napalm_burst') {
+        this.vfx.spawnExplosion(firstHitZombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 1.8, 0xfb923c);
+      }
+      for (const er of proc.extraResults) {
+        this.processDamageResult(er, false, er.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
       }
     }
 
@@ -1569,6 +1909,9 @@ export class GameEngine {
 
     const player = this.playerController.state;
     this.vfx.spawnBloodBurst(impactPos, res.isHeadshot, res.isHeadshot ? 14 : 6);
+    if (res.armorBroken) {
+      this.vfx.spawnArmorSparks(impactPos);
+    }
     this.audio.playHitmarker(res.isHeadshot, res.killed);
 
     // Hitmarker priority: headshot > kill > normal
@@ -1588,13 +1931,15 @@ export class GameEngine {
       player.points += res.pointsAwarded;
       player.totalPointsEarned += res.pointsAwarded;
       const label = res.killed
-        ? isMelee
-          ? 'MELEE'
-          : res.isHeadshot
-            ? 'HEADSHOT'
-            : res.zombie.kind === 'brute'
-              ? 'BRUTE KILL'
-              : undefined
+        ? res.isBossKill
+          ? 'BOSS ELIMINATED'
+          : isMelee
+            ? 'MELEE'
+            : res.isHeadshot
+              ? 'CRITICAL'
+              : res.zombie.kind === 'brute'
+                ? 'BRUTE KILL'
+                : undefined
         : undefined;
       this.hud.pushPointEvent(res.pointsAwarded, label, false);
     }
@@ -1604,26 +1949,72 @@ export class GameEngine {
       if (res.isHeadshot) this.stats.headshots++;
       if (isMelee) this.stats.meleeKills++;
 
+      // Mule Kick passive: 20% chance on kill to restore +8% ammo to active weapon
+      if (player.perks.has('mule_kick') && Math.random() < 0.2) {
+        const cur = player.weapons[player.activeWeaponIndex];
+        if (cur) {
+          const maxRes = getWeaponMaxReserve(cur);
+          const bonus = Math.max(1, Math.round(getWeaponMagSize(cur) * 0.25));
+          cur.reserveAmmo = Math.min(maxRes, cur.reserveAmmo + bonus);
+        }
+      }
+
       const anyDamagedBarriers = this.builtMap.barriers.some((b) => b.planks < b.maxPlanks);
       const dropPos = res.zombie.position.clone();
-      if (res.zombie.kind === 'brute') {
-        // Armored Brutes guarantee a bonus power-up drop!
-        this.powerUpManager.maybeDrop(dropPos, undefined, anyDamagedBarriers);
+
+      if (res.isBossKill || res.zombie.isBoss) {
+        this.stats.bossKills++;
+        this.audio.playBossCue('defeated');
+        this.vfx.spawnExplosion(dropPos.clone().add(new THREE.Vector3(0, 1.4, 0)), 4.5, 0xfacc15);
+        this.vfx.spawnShockwaveRing(dropPos, 6.0, 0x38bdf8);
+
+        // Guaranteed Boss Loot: +1,500 Bonus Points + Full Armor Refill + Max Ammo drop + Free Missing Perk!
+        const bonusPts = this.playerController.awardPoints(1500, this.powerUpManager.isActive('double_points'));
+        this.hud.pushPointEvent(bonusPts, 'BOSS BOUNTY', false);
+        this.playerController.refillArmor(150);
         this.powerUpManager.maybeDrop(dropPos, 'max_ammo', anyDamagedBarriers);
+
+        const missingPerks = PERK_LIST.filter((pk) => !player.perks.has(pk.id));
+        let perkSubtitle = 'FULL ARMOR + MAX AMMO + BONUS POINTS';
+        if (missingPerks.length > 0) {
+          const freePerk = missingPerks[Math.floor(Math.random() * missingPerks.length)];
+          player.perks.add(freePerk.id);
+          this.audio.playPerkJingle(freePerk.id);
+          perkSubtitle = `FREE ${freePerk.name.toUpperCase()} + FULL ARMOR + MAX AMMO`;
+        }
+        this.pushAnnouncement({
+          title: `${(res.zombie.bossName ?? 'BOSS').toUpperCase()} ELIMINATED`,
+          subtitle: perkSubtitle,
+          accent: 'gold',
+          duration: 4.0,
+        });
+      } else if (res.zombie.kind === 'brute') {
+        // Armored Brutes drop an armor plate (+50) and bonus power-up roll
+        this.playerController.refillArmor(50);
+        this.powerUpManager.maybeDrop(dropPos, undefined, anyDamagedBarriers);
       } else {
         this.powerUpManager.maybeDrop(dropPos, undefined, anyDamagedBarriers);
       }
     }
   }
 
-  private applyPlayerHit(amount: number, fromPos: THREE.Vector3): void {
+  private applyPlayerHit(amount: number, fromPos: THREE.Vector3, isExplosive = false): void {
     const res = this.playerController.takeDamage(
       amount,
       fromPos,
-      this.settings.difficulty
+      this.settings.difficulty,
+      isExplosive
     );
     if (!res.hitApplied) return;
-    this.audio.playPlayerHurt();
+
+    if (res.armorHit) {
+      this.audio.playArmorHit(res.armorBroken);
+      if (res.armorBroken) {
+        this.vfx.spawnArmorSparks(this.playerController.getEyePosition());
+      }
+    } else {
+      this.audio.playPlayerHurt();
+    }
 
     if (res.downed) {
       this.stats.downs++;
@@ -1636,7 +2027,7 @@ export class GameEngine {
       } else {
         this.pushAnnouncement({
           title: 'DOWNED — QUICK REVIVE ACTIVE',
-          subtitle: 'HOLD ON! REVIVING...',
+          subtitle: 'HOLD ON — REVIVING',
           accent: 'cyan',
           duration: 3.5,
         });
@@ -1665,7 +2056,12 @@ export class GameEngine {
       zombiesRemaining: this.zombieManager.getRemainingInRound(),
       hp: Math.max(0, Math.round(player.hp)),
       maxHp: player.maxHp,
+      armor: Math.max(0, Math.round(player.armor)),
+      maxArmor: player.maxArmor,
+      armorFlash: player.armorFlash,
       staminaRatio: player.maxStamina > 0 ? player.stamina / player.maxStamina : 1,
+      isCrouching: player.isCrouching,
+      isSliding: player.isSliding,
       hurtFlash: player.hurtFlash,
       damageDirection: player.damageDirection,
       isDowned: player.isDowned,
@@ -1674,6 +2070,8 @@ export class GameEngine {
       perks: Array.from(player.perks),
       weaponName: getWeaponDisplayName(activeWeapon),
       weaponUpgraded: activeWeapon.upgraded,
+      weaponPapTier: getWeaponPapTier(activeWeapon),
+      weaponAmmoMod: activeWeapon.ammoMod ?? 'none',
       weaponId: activeWeapon.id,
       ammoInMag: activeWeapon.ammoInMag,
       magSize,
@@ -1683,9 +2081,12 @@ export class GameEngine {
       weaponSlots: player.weapons.map((w, idx) => ({
         name: getWeaponDisplayName(w),
         upgraded: w.upgraded,
+        papTier: getWeaponPapTier(w),
+        ammoMod: w.ammoMod ?? 'none',
         active: idx === player.activeWeaponIndex,
       })),
       grenades: player.grenades,
+      monkeyBombs: player.monkeyBombs,
       cookingGrenade: player.cookingGrenade,
       grenadeCookRatio: player.cookingGrenade
         ? Math.min(1, player.grenadeCookTime / GRENADE_FUSE_MAX)
@@ -1696,6 +2097,7 @@ export class GameEngine {
       hitmarkerAlpha: this.hitmarkerAlpha,
       prompt: this.currentPrompt,
       activePowerUps: this.powerUpManager.getActiveList(),
+      activeBoss: this.zombieManager.getActiveBossState(),
       zoneName: getZoneDisplayName(player.currentZone),
       powerOn: this.powerOn,
       pointerLocked: this.playerController.pointerLocked || this.aiPilotEnabled,
@@ -1721,6 +2123,7 @@ export class GameEngine {
       },
       nukeFlash: this.nukeFlash,
       fps: this.fps,
+      aiSummaryLabel: `GEN ${this.activeBrainMeta.generation} GRU`,
     };
 
     this.hud.update(hudState);
@@ -1755,6 +2158,11 @@ export class GameEngine {
           round: this.zombieManager.round,
           hp: Math.round(p.hp),
           maxHp: p.maxHp,
+          armor: Math.round(p.armor),
+          maxArmor: p.maxArmor,
+          isCrouching: p.isCrouching,
+          isSliding: p.isSliding,
+          monkeyBombs: p.monkeyBombs,
           points: p.points,
           zone: p.currentZone,
           position: {
@@ -1767,9 +2175,12 @@ export class GameEngine {
           powerOn: this.powerOn,
           zombiesAlive: this.zombieManager.getAliveCount(),
           zombiesRemaining: this.zombieManager.getRemainingInRound(),
+          activeBoss: this.zombieManager.getActiveBossState(),
           weapons: p.weapons.map((w) => ({
             id: w.id,
             upgraded: w.upgraded,
+            papTier: getWeaponPapTier(w),
+            ammoMod: w.ammoMod ?? 'none',
             mag: w.ammoInMag,
             reserve: w.reserveAmmo,
           })),
@@ -1831,10 +2242,11 @@ export class GameEngine {
         this.powerOn = on;
         this.builtMap.powerSwitch.lever.rotation.x = on ? 0.65 : -0.6;
       },
-      giveWeapon: (id: WeaponId, upgraded = false) => {
-        const inst = createWeaponInstance(id, upgraded);
+      giveWeapon: (id: WeaponId, upgraded = false, papTier?: 0 | 1 | 2 | 3, ammoMod: AmmoModId = 'none') => {
+        const inst = createWeaponInstance(id, upgraded, papTier, ammoMod);
         const p = this.playerController.state;
-        if (p.weapons.length < 2) {
+        const maxSlots = p.perks.has('mule_kick') ? 3 : 2;
+        if (p.weapons.length < maxSlots) {
           p.weapons.push(inst);
           p.activeWeaponIndex = p.weapons.length - 1;
         } else {
@@ -1842,6 +2254,42 @@ export class GameEngine {
         }
         this.weaponSystem.cancelReload();
         this.weaponSystem.syncActiveWeapon(inst);
+      },
+      givePerk: (id: PerkId) => {
+        this.playerController.state.perks.add(id);
+      },
+      giveArmor: (amount = 150) => {
+        this.playerController.refillArmor(amount);
+      },
+      giveMonkeyBombs: (count = 2) => {
+        this.playerController.state.monkeyBombs = Math.min(
+          this.playerController.state.maxMonkeyBombs,
+          count
+        );
+      },
+      openAllDoors: () => {
+        for (const door of this.builtMap.doors) {
+          door.isOpen = true;
+          door.openProgress = 1;
+          setDoorOpenVisual(door, 1);
+        }
+        this.navGrid.rebuildBlocked(getActiveColliders(this.builtMap));
+        this.unlockedZones = this.navGrid.getReachableZones(this.builtMap.doors);
+      },
+      spawnBoss: (kind: BossKind) => {
+        const p = this.playerController.state;
+        const boss = this.zombieManager.spawnBoss(kind, p.position, this.unlockedZones);
+        // Place cleanly 7.5m in front of player for direct visual inspection
+        const fwd = this.playerController.getForwardDirection();
+        const target = this.navGrid.nearestWalkable(
+          p.position.x + fwd.x * 7.5,
+          p.position.z + fwd.z * 7.5
+        );
+        boss.position.set(target.x, 0, target.z);
+        boss.state = 'chasing';
+        boss.mesh.position.copy(boss.position);
+        this.audio.playBossCue('spawn');
+        this.pushHUDState();
       },
       jumpToRound: (round: number) => {
         this.zombieManager.killAllForNuke(false);
@@ -1856,6 +2304,8 @@ export class GameEngine {
       },
       triggerGameOver: () => {
         this.playerController.state.perks.delete('quick_revive');
+        this.playerController.state.armor = 0;
+        this.playerController.state.hitGraceTimer = 0;
         this.playerController.state.hp = 1;
         this.applyPlayerHit(999, this.playerController.state.position.clone().add(new THREE.Vector3(0, 0, -2)));
       },

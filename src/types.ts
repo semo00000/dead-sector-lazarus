@@ -6,7 +6,13 @@ import type * as THREE from 'three';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type DifficultyMode = 'classic' | 'hardcore';
-export type ZoneId = 'courtyard' | 'armory' | 'corridor' | 'generator';
+export type ZoneId =
+  | 'courtyard'
+  | 'armory'
+  | 'corridor'
+  | 'generator'
+  | 'reactor_yard'
+  | 'containment_lab';
 
 export type WeaponId =
   | 'm1911'
@@ -19,8 +25,12 @@ export type WeaponId =
   | 'rpk'
   | 'galil'
   | 'l96a1'
+  | 'ppsh41'
+  | 'mg42'
   | 'raygun'
-  | 'thundergun';
+  | 'raygun_mk2'
+  | 'thundergun'
+  | 'wunderwaffe';
 
 export type WeaponClass =
   | 'pistol'
@@ -30,14 +40,26 @@ export type WeaponClass =
   | 'lmg'
   | 'sniper'
   | 'wonder_ray'
-  | 'wonder_thunder';
+  | 'wonder_ray_burst'
+  | 'wonder_thunder'
+  | 'wonder_waffle';
+
+export type AmmoModId =
+  | 'none'
+  | 'dead_wire'
+  | 'cryofreeze'
+  | 'napalm_burst'
+  | 'shatter_blast';
 
 export type PerkId =
   | 'quick_revive'
   | 'juggernog'
   | 'speed_cola'
   | 'double_tap'
-  | 'stamin_up';
+  | 'stamin_up'
+  | 'phd_slider'
+  | 'deadshot'
+  | 'mule_kick';
 
 export type PowerUpType =
   | 'max_ammo'
@@ -53,7 +75,9 @@ export type ZombieKind =
   | 'sprinter'
   | 'crawler'
   | 'hellhound'
-  | 'brute';
+  | 'brute'
+  | 'panzer_soldat'
+  | 'tesla_abomination';
 
 export type ZombieAIState =
   | 'spawning'
@@ -62,10 +86,11 @@ export type ZombieAIState =
   | 'vaulting_barrier'
   | 'chasing'
   | 'attacking'
+  | 'boss_special'
   | 'dying';
 
 // ============================================================================
-// Weapons & Perks
+// Weapons, Ammo Mods & Perks
 // ============================================================================
 
 export interface WeaponSpec {
@@ -73,7 +98,8 @@ export interface WeaponSpec {
   name: string;
   papName: string;
   weaponClass: WeaponClass;
-  fireMode: 'semi' | 'auto';
+  fireMode: 'semi' | 'auto' | 'burst';
+  burstCount?: number;
   damage: number;
   papDamage: number;
   headshotMultiplier: number;
@@ -99,6 +125,8 @@ export interface WeaponSpec {
   splashDamage?: number;
   papSplashDamage?: number;
   knockbackForce?: number; // Thundergun / Shotguns
+  chainTargets?: number; // Wunderwaffe DG-2 lightning chains
+  papChainTargets?: number;
   inMysteryBox: boolean;
   boxWeight: number;
   wallCost?: number;
@@ -107,9 +135,22 @@ export interface WeaponSpec {
 
 export interface WeaponInstance {
   id: WeaponId;
-  upgraded: boolean;
+  upgraded: boolean; // true whenever papTier >= 1
+  papTier: 0 | 1 | 2 | 3;
+  ammoMod: AmmoModId;
   ammoInMag: number;
   reserveAmmo: number;
+}
+
+export interface AmmoModSpec {
+  id: Exclude<AmmoModId, 'none'>;
+  name: string;
+  shortLabel: string;
+  description: string;
+  cost: number;
+  cooldown: number; // seconds between procs
+  colorHex: string;
+  colorNum: number;
 }
 
 export interface PerkSpec {
@@ -154,7 +195,17 @@ export interface WallDef {
   w: number;
   h: number;
   d: number;
-  material: 'concrete' | 'brick' | 'metal' | 'wood' | 'pillar' | 'trim' | 'crate' | 'sandbag';
+  material:
+    | 'concrete'
+    | 'brick'
+    | 'metal'
+    | 'wood'
+    | 'pillar'
+    | 'trim'
+    | 'crate'
+    | 'sandbag'
+    | 'lab_tile'
+    | 'asphalt';
   zone: ZoneId;
   blocksBullets?: boolean;
 }
@@ -229,6 +280,22 @@ export interface PackAPunchDef {
   cost: number;
 }
 
+export interface ArmorBenchDef {
+  id: string;
+  zone: ZoneId;
+  x: number;
+  z: number;
+  rotationY: number;
+}
+
+export interface AmmoCacheDef {
+  id: string;
+  zone: ZoneId;
+  x: number;
+  z: number;
+  rotationY: number;
+}
+
 export interface LightDef {
   x: number;
   y: number;
@@ -267,6 +334,8 @@ export interface MapDefinition {
   mysteryBoxPads: MysteryBoxPadDef[];
   powerSwitch: PowerSwitchDef;
   packAPunch: PackAPunchDef;
+  armorBenches: ArmorBenchDef[];
+  ammoCaches: AmmoCacheDef[];
   lights: LightDef[];
   hellhoundSpawns: Array<{ zone: ZoneId; x: number; z: number }>;
 }
@@ -312,6 +381,12 @@ export interface PackAPunchRuntime {
   weaponInstance: WeaponInstance | null;
 }
 
+export interface ZombieElementalStatus {
+  kind: Exclude<AmmoModId, 'none'>;
+  timer: number;
+  dps?: number;
+}
+
 export interface ZombieEntity {
   id: number;
   kind: ZombieKind;
@@ -333,7 +408,14 @@ export interface ZombieEntity {
   deathTimer: number;
   hitFlashTimer: number;
   stunTimer: number;
-  armorHp: number; // for Brute helmet/chest
+  armorHp: number; // Brute helmet/chest or Boss faceplate
+  maxArmorHp?: number;
+  isBoss?: boolean;
+  bossName?: string;
+  bossSubtitle?: string;
+  bossPhase?: 1 | 2;
+  weakpointBroken?: boolean;
+  elementalStatus?: ZombieElementalStatus | null;
   hasHead: boolean;
   animPhase: number;
   path: Array<{ x: number; z: number }>;
@@ -355,6 +437,20 @@ export interface ZombieDamageResult {
   pointsAwarded: number;
   damageDealt: number;
   armorBroken?: boolean;
+  isBossKill?: boolean;
+}
+
+export interface BossHUDState {
+  name: string;
+  subtitle: string;
+  kind: 'panzer_soldat' | 'tesla_abomination';
+  hp: number;
+  maxHp: number;
+  armorHp: number;
+  maxArmorHp: number;
+  phase: 1 | 2;
+  weakpointExposed: boolean;
+  telegraphLabel: string | null;
 }
 
 export interface PowerUpEntity {
@@ -383,6 +479,9 @@ export interface PlayerState {
   pitch: number;
   hp: number;
   maxHp: number;
+  armor: number;
+  maxArmor: number;
+  hitGraceTimer: number;
   stamina: number;
   maxStamina: number;
   points: number;
@@ -390,15 +489,21 @@ export interface PlayerState {
   isGrounded: boolean;
   isSprinting: boolean;
   isCrouching: boolean;
+  isSliding: boolean;
+  slideTimer: number;
+  slideCooldown: number;
   isAds: boolean;
   isDowned: boolean;
   reviveTimer: number;
   quickReviveUses: number;
   damageCooldown: number; // seconds since last hit
   hurtFlash: number; // 0..1
+  armorFlash: number; // 0..1 cyan plate hit feedback
   damageDirection: number | null; // relative angle in radians
   grenades: number;
   maxGrenades: number;
+  monkeyBombs: number;
+  maxMonkeyBombs: number;
   cookingGrenade: boolean;
   grenadeCookTime: number;
   perks: Set<PerkId>;
@@ -416,7 +521,16 @@ export interface InteractPrompt {
   canAfford: boolean;
   requiresHold?: boolean;
   holdProgress?: number; // 0..1
-  kind: 'door' | 'barrier' | 'wallbuy' | 'perk' | 'mysterybox' | 'power' | 'pap';
+  kind:
+    | 'door'
+    | 'barrier'
+    | 'wallbuy'
+    | 'perk'
+    | 'mysterybox'
+    | 'power'
+    | 'pap'
+    | 'armor_bench'
+    | 'ammo_cache';
 }
 
 export interface GameSettings {
@@ -433,6 +547,7 @@ export interface GameStats {
   kills: number;
   headshots: number;
   meleeKills: number;
+  bossKills: number;
   shotsFired: number;
   shotsHit: number;
   doorsOpened: number;
@@ -480,7 +595,12 @@ export interface HUDState {
   zombiesRemaining: number;
   hp: number;
   maxHp: number;
+  armor: number;
+  maxArmor: number;
+  armorFlash: number;
   staminaRatio: number;
+  isCrouching: boolean;
+  isSliding: boolean;
   hurtFlash: number;
   damageDirection: number | null;
   isDowned: boolean;
@@ -489,14 +609,23 @@ export interface HUDState {
   perks: PerkId[];
   weaponName: string;
   weaponUpgraded: boolean;
+  weaponPapTier: 0 | 1 | 2 | 3;
+  weaponAmmoMod: AmmoModId;
   weaponId: WeaponId;
   ammoInMag: number;
   magSize: number;
   reserveAmmo: number;
   isReloading: boolean;
   reloadProgress: number;
-  weaponSlots: Array<{ name: string; upgraded: boolean; active: boolean }>;
+  weaponSlots: Array<{
+    name: string;
+    upgraded: boolean;
+    papTier: 0 | 1 | 2 | 3;
+    ammoMod: AmmoModId;
+    active: boolean;
+  }>;
   grenades: number;
+  monkeyBombs: number;
   cookingGrenade: boolean;
   grenadeCookRatio: number;
   crosshairSpread: number; // pixels
@@ -505,6 +634,7 @@ export interface HUDState {
   hitmarkerAlpha: number;
   prompt: InteractPrompt | null;
   activePowerUps: ActivePowerUp[];
+  activeBoss: BossHUDState | null;
   zoneName: string;
   powerOn: boolean;
   pointerLocked: boolean;
@@ -513,6 +643,7 @@ export interface HUDState {
   minimap: MinimapSnapshot;
   nukeFlash: number; // 0..1
   fps: number;
+  aiSummaryLabel?: string;
 }
 
 export interface IAudioEngine {
@@ -526,6 +657,11 @@ export interface IAudioEngine {
   playKnifeHit(): void;
   playHitmarker(headshot: boolean, killed: boolean): void;
   playExplosion(): void;
+  playSlide(): void;
+  playArmorHit(broken: boolean): void;
+  playAmmoMod(mod: Exclude<AmmoModId, 'none'>): void;
+  playMonkeyBomb(stage: 'throw' | 'jingle' | 'detonate'): void;
+  playBossCue(kind: 'spawn' | 'flamethrower' | 'jetpack' | 'beam' | 'charge' | 'stagger' | 'defeated'): void;
   playZombieGroan(kind: ZombieKind): void;
   playZombieAttack(): void;
   playPlayerHurt(): void;

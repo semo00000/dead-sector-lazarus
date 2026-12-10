@@ -99,6 +99,42 @@ interface PooledLightning {
   basePos: THREE.Vector3;
 }
 
+interface PooledChainLightning {
+  coreLine: THREE.Line;
+  coreMat: THREE.LineBasicMaterial;
+  forkLine: THREE.Line;
+  forkMat: THREE.LineBasicMaterial;
+  anchors: THREE.Vector3[];
+  anchorCount: number;
+  active: boolean;
+  age: number;
+  maxAge: number;
+  flickerTimer: number;
+}
+
+interface PooledGroundRing {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  delay: number;
+  age: number;
+  maxAge: number;
+  startRadius: number;
+  endRadius: number;
+  startOpacity: number;
+}
+
+interface PooledGroundTelegraph {
+  borderMesh: THREE.Mesh;
+  borderMat: THREE.MeshBasicMaterial;
+  fillMesh: THREE.Mesh;
+  fillMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  maxAge: number;
+  radius: number;
+}
+
 const SOLID_POOL_SIZE = 360;
 const GLOW_POOL_SIZE = 320;
 const LIGHT_POOL_SIZE = 1;
@@ -108,6 +144,11 @@ const RING_POOL_SIZE = 56;
 const SPHERE_POOL_SIZE = 12;
 const LIGHTNING_POOL_SIZE = 4;
 const LIGHTNING_SEGMENTS = 10;
+const CHAIN_LIGHTNING_POOL_SIZE = 10;
+const CHAIN_MAX_ANCHORS = 18;
+const CHAIN_MAX_VERTICES = 128;
+const GROUND_RING_POOL_SIZE = 16;
+const TELEGRAPH_POOL_SIZE = 6;
 
 function createRadialGlowTexture(): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -175,6 +216,9 @@ export class VFXManager {
   private readonly tracerGeo: THREE.CylinderGeometry;
   private readonly ringGeo: THREE.TorusGeometry;
   private readonly sphereGeo: THREE.SphereGeometry;
+  private readonly groundRingGeo: THREE.RingGeometry;
+  private readonly telegraphBorderGeo: THREE.RingGeometry;
+  private readonly telegraphFillGeo: THREE.CircleGeometry;
 
   private readonly solidInstanced: THREE.InstancedMesh;
   private readonly solidSlots: ParticleSlot[] = [];
@@ -190,12 +234,16 @@ export class VFXManager {
   private readonly rings: PooledRing[] = [];
   private readonly spheres: PooledSphere[] = [];
   private readonly lightnings: PooledLightning[] = [];
+  private readonly chainLightnings: PooledChainLightning[] = [];
+  private readonly groundRings: PooledGroundRing[] = [];
+  private readonly telegraphs: PooledGroundTelegraph[] = [];
 
   // Scratch objects to avoid per-frame allocations
   private readonly dummyObj = new THREE.Object3D();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
+  private readonly tmpVecD = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpColor = new THREE.Color();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
@@ -212,6 +260,9 @@ export class VFXManager {
     this.tracerGeo = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true);
     this.ringGeo = new THREE.TorusGeometry(0.18, 0.028, 6, 18);
     this.sphereGeo = new THREE.SphereGeometry(1, 14, 12);
+    this.groundRingGeo = new THREE.RingGeometry(0.76, 1.0, 32);
+    this.telegraphBorderGeo = new THREE.RingGeometry(0.88, 1.0, 36);
+    this.telegraphFillGeo = new THREE.CircleGeometry(1.0, 36);
 
     // Solid particle pool (blood droplets, wood splinters, dark explosion debris)
     const solidMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -399,6 +450,130 @@ export class VFXManager {
         maxAge: 0.4,
         flickerTimer: 0,
         basePos: new THREE.Vector3(),
+      });
+    }
+
+    // Pooled chained electric lightning arcs (Wunderwaffe DG-2, Dead Wire, Tesla Abomination)
+    for (let i = 0; i < CHAIN_LIGHTNING_POOL_SIZE; i++) {
+      const coreGeo = new THREE.BufferGeometry();
+      coreGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array(CHAIN_MAX_VERTICES * 3), 3)
+      );
+      coreGeo.setDrawRange(0, 0);
+      const coreMat = new THREE.LineBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreLine = new THREE.Line(coreGeo, coreMat);
+      coreLine.visible = false;
+      coreLine.frustumCulled = false;
+
+      const forkGeo = new THREE.BufferGeometry();
+      forkGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array(CHAIN_MAX_VERTICES * 3), 3)
+      );
+      forkGeo.setDrawRange(0, 0);
+      const forkMat = new THREE.LineBasicMaterial({
+        color: 0x67e8f9,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const forkLine = new THREE.Line(forkGeo, forkMat);
+      forkLine.visible = false;
+      forkLine.frustumCulled = false;
+
+      const anchors: THREE.Vector3[] = [];
+      for (let a = 0; a < CHAIN_MAX_ANCHORS; a++) {
+        anchors.push(new THREE.Vector3());
+      }
+
+      this.root.add(coreLine);
+      this.root.add(forkLine);
+      this.chainLightnings.push({
+        coreLine,
+        coreMat,
+        forkLine,
+        forkMat,
+        anchors,
+        anchorCount: 0,
+        active: false,
+        age: 0,
+        maxAge: 0.28,
+        flickerTimer: 0,
+      });
+    }
+
+    // Pooled flat expanding ground shockwave rings (PhD Slider, Panzer Leap Slam, Shatter Blast)
+    for (let i = 0; i < GROUND_RING_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(this.groundRingGeo, mat);
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.visible = false;
+      this.root.add(mesh);
+      this.groundRings.push({
+        mesh,
+        mat,
+        active: false,
+        delay: 0,
+        age: 0,
+        maxAge: 0.42,
+        startRadius: 0.25,
+        endRadius: 4.0,
+        startOpacity: 0.92,
+      });
+    }
+
+    // Pooled pulsing ground warning telegraphs (Boss Leap Slam / AoE warnings)
+    for (let i = 0; i < TELEGRAPH_POOL_SIZE; i++) {
+      const borderMat = new THREE.MeshBasicMaterial({
+        color: 0xef4444,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const borderMesh = new THREE.Mesh(this.telegraphBorderGeo, borderMat);
+      borderMesh.rotation.x = -Math.PI * 0.5;
+      borderMesh.visible = false;
+
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: 0xef4444,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const fillMesh = new THREE.Mesh(this.telegraphFillGeo, fillMat);
+      fillMesh.rotation.x = -Math.PI * 0.5;
+      fillMesh.visible = false;
+
+      this.root.add(borderMesh);
+      this.root.add(fillMesh);
+      this.telegraphs.push({
+        borderMesh,
+        borderMat,
+        fillMesh,
+        fillMat,
+        active: false,
+        age: 0,
+        maxAge: 1.0,
+        radius: 3.0,
       });
     }
   }
@@ -1166,6 +1341,432 @@ export class VFXManager {
     forkAttr.needsUpdate = true;
   }
 
+  private acquireChainLightning(): PooledChainLightning {
+    let chosen = this.chainLightnings[0];
+    let oldestRatio = -1;
+    for (const item of this.chainLightnings) {
+      if (!item.active) return item;
+      const ratio = item.age / Math.max(0.001, item.maxAge);
+      if (ratio > oldestRatio) {
+        oldestRatio = ratio;
+        chosen = item;
+      }
+    }
+    return chosen;
+  }
+
+  private acquireGroundRing(): PooledGroundRing {
+    let chosen = this.groundRings[0];
+    let oldestRatio = -1;
+    for (const item of this.groundRings) {
+      if (!item.active) return item;
+      const ratio = item.age / Math.max(0.001, item.maxAge);
+      if (ratio > oldestRatio) {
+        oldestRatio = ratio;
+        chosen = item;
+      }
+    }
+    return chosen;
+  }
+
+  private acquireTelegraph(): PooledGroundTelegraph {
+    let chosen = this.telegraphs[0];
+    let oldestRatio = -1;
+    for (const item of this.telegraphs) {
+      if (!item.active) return item;
+      const ratio = item.age / Math.max(0.001, item.maxAge);
+      if (ratio > oldestRatio) {
+        oldestRatio = ratio;
+        chosen = item;
+      }
+    }
+    return chosen;
+  }
+
+  private populateChainLightningGeometry(slot: PooledChainLightning): void {
+    if (slot.anchorCount < 2) return;
+    const coreAttr = slot.coreLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const forkAttr = slot.forkLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+
+    const hops = slot.anchorCount - 1;
+    const subSegs = Math.max(2, Math.min(6, Math.floor((CHAIN_MAX_VERTICES - 1) / hops)));
+
+    let vIdx = 0;
+    for (let h = 0; h < hops; h++) {
+      const a = slot.anchors[h];
+      const b = slot.anchors[h + 1];
+
+      this.tmpVecA.subVectors(b, a);
+      const hopLen = this.tmpVecA.length();
+      if (hopLen < 0.001) continue;
+      this.tmpVecA.multiplyScalar(1 / hopLen);
+
+      // Build perpendicular basis (tmpVecB, tmpVecC)
+      if (Math.abs(this.tmpVecA.y) > 0.92) {
+        this.tmpVecB.set(1, 0, 0);
+      } else {
+        this.tmpVecB.crossVectors(this.tmpVecA, this.upAxis).normalize();
+      }
+      this.tmpVecC.crossVectors(this.tmpVecB, this.tmpVecA).normalize();
+
+      const maxJitter = Math.min(0.42, 0.1 + hopLen * 0.065);
+      const startStep = h === 0 ? 0 : 1;
+
+      for (let s = startStep; s <= subSegs; s++) {
+        if (vIdx >= CHAIN_MAX_VERTICES) break;
+        const t = s / subSegs;
+        const envelope = s === 0 || s === subSegs ? 0 : Math.sin(t * Math.PI);
+        const j1 = (Math.random() - 0.5) * 2 * maxJitter * envelope;
+        const j2 = (Math.random() - 0.5) * 2 * maxJitter * envelope;
+
+        const cx =
+          a.x + (b.x - a.x) * t + this.tmpVecB.x * j1 + this.tmpVecC.x * j2;
+        const cy =
+          a.y + (b.y - a.y) * t + this.tmpVecB.y * j1 + this.tmpVecC.y * j2;
+        const cz =
+          a.z + (b.z - a.z) * t + this.tmpVecB.z * j1 + this.tmpVecC.z * j2;
+        coreAttr.setXYZ(vIdx, cx, cy, cz);
+
+        const fj1 = (Math.random() - 0.5) * 2.8 * maxJitter * envelope;
+        const fj2 = (Math.random() - 0.5) * 2.8 * maxJitter * envelope;
+        forkAttr.setXYZ(
+          vIdx,
+          cx + this.tmpVecB.x * fj1 + this.tmpVecC.x * fj2,
+          cy + this.tmpVecB.y * fj1 + this.tmpVecC.y * fj2,
+          cz + this.tmpVecB.z * fj1 + this.tmpVecC.z * fj2
+        );
+        vIdx++;
+      }
+    }
+
+    slot.coreLine.geometry.setDrawRange(0, vIdx);
+    slot.forkLine.geometry.setDrawRange(0, vIdx);
+    coreAttr.needsUpdate = true;
+    forkAttr.needsUpdate = true;
+  }
+
+  public spawnLightningChain(points: THREE.Vector3[], color = 0x67e8f9): void {
+    if (points.length < 2) return;
+
+    const slot = this.acquireChainLightning();
+    const count = Math.min(points.length, CHAIN_MAX_ANCHORS);
+    for (let i = 0; i < count; i++) {
+      slot.anchors[i].copy(points[i]);
+    }
+    slot.anchorCount = count;
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 0.28;
+    slot.flickerTimer = 0;
+
+    // Bright white-tinted electric core + saturated arc fork
+    this.tmpColor.setHex(color);
+    slot.forkMat.color.copy(this.tmpColor);
+    slot.coreMat.color.setRGB(
+      this.tmpColor.r + (1 - this.tmpColor.r) * 0.62,
+      this.tmpColor.g + (1 - this.tmpColor.g) * 0.62,
+      this.tmpColor.b + (1 - this.tmpColor.b) * 0.62
+    );
+    slot.coreMat.opacity = 1.0;
+    slot.forkMat.opacity = 0.92;
+    slot.coreLine.visible = true;
+    slot.forkLine.visible = true;
+    this.populateChainLightningGeometry(slot);
+
+    // Single pooled dynamic light flash at primary impact target
+    this.spawnLight(points[1], color, 34, 14, 0.24);
+
+    // Crackling arc nodes & sparks at chained targets (capped for WebGL budget)
+    const nodeLimit = Math.min(count, 7);
+    for (let i = 1; i < nodeLimit; i++) {
+      const nodePos = points[i];
+      this.spawnSprite(nodePos, color, 0.45, 1.35, 0.22, 0.9, true);
+      for (let s = 0; s < 3; s++) {
+        const p = this.acquireGlowSlot();
+        p.active = true;
+        p.age = 0;
+        p.maxAge = 0.18 + Math.random() * 0.16;
+        p.x = nodePos.x + (Math.random() - 0.5) * 0.18;
+        p.y = nodePos.y + (Math.random() - 0.5) * 0.18;
+        p.z = nodePos.z + (Math.random() - 0.5) * 0.18;
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2.0 + Math.random() * 4.5;
+        p.vx = Math.cos(ang) * spd;
+        p.vy = 1.0 + Math.random() * 3.2;
+        p.vz = Math.sin(ang) * spd;
+        p.gravity = -9;
+        p.drag = 0.93;
+        p.bounce = 0.3;
+        p.sx = 0.026;
+        p.sy = 0.026;
+        p.sz = 0.12;
+        p.endScale = 0.05;
+        p.rx = Math.random() * Math.PI;
+        p.ry = Math.random() * Math.PI;
+        p.rz = Math.random() * Math.PI;
+        p.vrx = 14;
+        p.vry = 14;
+        p.vrz = 14;
+        p.r = Math.min(1, this.tmpColor.r + 0.25);
+        p.g = Math.min(1, this.tmpColor.g + 0.2);
+        p.b = Math.min(1, this.tmpColor.b + 0.2);
+      }
+    }
+  }
+
+  public spawnFlamethrowerBurst(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    range: number
+  ): void {
+    const safeRange = Math.max(1.5, range);
+    this.tmpVecA.copy(dir);
+    if (this.tmpVecA.lengthSq() < 0.0001) {
+      this.tmpVecA.set(0, 0, -1);
+    } else {
+      this.tmpVecA.normalize();
+    }
+
+    if (Math.abs(this.tmpVecA.y) > 0.92) {
+      this.tmpVecB.set(1, 0, 0);
+    } else {
+      this.tmpVecB.crossVectors(this.tmpVecA, this.upAxis).normalize();
+    }
+    this.tmpVecC.crossVectors(this.tmpVecB, this.tmpVecA).normalize();
+
+    // Warm orange light flash at nozzle jet
+    this.tmpVecD.copy(origin).addScaledVector(this.tmpVecA, Math.min(1.6, safeRange * 0.28));
+    this.spawnLight(this.tmpVecD, 0xff6b1a, 24, 12, 0.18);
+
+    // Expanding flame puff sprites along the cone
+    for (let s = 0; s < 3; s++) {
+      const frac = 0.14 + s * 0.26;
+      this.tmpVecD
+        .copy(origin)
+        .addScaledVector(this.tmpVecA, safeRange * frac)
+        .addScaledVector(this.tmpVecB, (Math.random() - 0.5) * 0.35 * frac)
+        .addScaledVector(this.tmpVecC, (Math.random() - 0.5) * 0.25 * frac);
+      const col = s === 0 ? 0xffe066 : s === 1 ? 0xff8c1a : 0xef4444;
+      this.spawnSprite(
+        this.tmpVecD,
+        col,
+        0.35 + frac * 0.5,
+        1.15 + frac * 1.4,
+        0.24 + s * 0.06,
+        0.78,
+        true,
+        1.1
+      );
+    }
+
+    // Bright orange/amber expanding fire puff particles rushing along cone
+    const puffCount = 18;
+    for (let i = 0; i < puffCount; i++) {
+      const p = this.acquireGlowSlot();
+      const depth = Math.random();
+      const coneSpread = 0.08 + depth * 0.28;
+      const sideA = (Math.random() - 0.5) * 2 * coneSpread;
+      const sideB = (Math.random() - 0.5) * 2 * coneSpread;
+
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.24 + Math.random() * 0.24;
+      p.x = origin.x + this.tmpVecA.x * (0.25 + depth * 0.7) + this.tmpVecB.x * sideA * 0.4;
+      p.y = origin.y + this.tmpVecA.y * (0.25 + depth * 0.7) + this.tmpVecC.y * sideB * 0.4;
+      p.z = origin.z + this.tmpVecA.z * (0.25 + depth * 0.7) + this.tmpVecB.z * sideA * 0.4;
+
+      const speed = (safeRange * 1.65) * (0.65 + Math.random() * 0.55);
+      p.vx = (this.tmpVecA.x + this.tmpVecB.x * sideA + this.tmpVecC.x * sideB) * speed;
+      p.vy = (this.tmpVecA.y + this.tmpVecB.y * sideA + this.tmpVecC.y * sideB) * speed + 0.55;
+      p.vz = (this.tmpVecA.z + this.tmpVecB.z * sideA + this.tmpVecC.z * sideB) * speed;
+      p.gravity = 2.6; // hot fire rises!
+      p.drag = 0.92;
+      p.bounce = 0.05;
+
+      const baseSize = 0.14 + Math.random() * 0.14;
+      p.sx = baseSize;
+      p.sy = baseSize;
+      p.sz = baseSize * 1.35;
+      p.endScale = 2.15;
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 6;
+      p.vry = (Math.random() - 0.5) * 6;
+      p.vrz = (Math.random() - 0.5) * 6;
+
+      // Yellow-white core -> vivid amber -> fiery orange-red outer puffs
+      const heat = Math.random();
+      p.r = 1.0;
+      p.g = 0.24 + heat * 0.62;
+      p.b = heat > 0.78 ? 0.35 : 0.05;
+    }
+  }
+
+  public spawnShockwaveRing(pos: THREE.Vector3, maxRadius: number, color: number): void {
+    const targetRadius = Math.max(0.8, maxRadius);
+    const groundY = Math.max(0.06, pos.y + 0.05);
+
+    // Primary crisp expanding ground shockwave + trailing harmonic ring
+    for (let i = 0; i < 2; i++) {
+      const ring = this.acquireGroundRing();
+      ring.active = true;
+      ring.delay = i * 0.055;
+      ring.age = 0;
+      ring.maxAge = i === 0 ? 0.42 : 0.34;
+      ring.startRadius = 0.28 + i * 0.12;
+      ring.endRadius = targetRadius * (i === 0 ? 1.0 : 0.78);
+      ring.startOpacity = i === 0 ? 0.95 : 0.68;
+      ring.mat.color.setHex(color);
+      ring.mat.opacity = ring.delay > 0 ? 0 : ring.startOpacity;
+      ring.mesh.position.set(pos.x, groundY + i * 0.015, pos.z);
+      ring.mesh.scale.setScalar(ring.startRadius);
+      ring.mesh.visible = ring.delay <= 0;
+    }
+
+    // Center flash sprite + single pooled PointLight
+    this.tmpVecA.set(pos.x, groundY + 0.22, pos.z);
+    this.spawnSprite(this.tmpVecA, color, targetRadius * 0.35, targetRadius * 1.15, 0.28, 0.8, true);
+    this.spawnLight(this.tmpVecA, color, 32, targetRadius * 3.2, 0.3);
+
+    // Radial low ground sparks sweeping outward with the shockwave
+    this.tmpColor.setHex(color);
+    for (let i = 0; i < 14; i++) {
+      const p = this.acquireGlowSlot();
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.26 + Math.random() * 0.22;
+      const ang = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const spd = targetRadius * (1.8 + Math.random() * 1.1);
+      p.x = pos.x + Math.cos(ang) * 0.25;
+      p.y = groundY + 0.08;
+      p.z = pos.z + Math.sin(ang) * 0.25;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = 0.9 + Math.random() * 1.8;
+      p.vz = Math.sin(ang) * spd;
+      p.gravity = -9.5;
+      p.drag = 0.92;
+      p.bounce = 0.25;
+      p.sx = 0.045;
+      p.sy = 0.045;
+      p.sz = 0.14;
+      p.endScale = 0.08;
+      p.rx = Math.random() * Math.PI;
+      p.ry = ang;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = 6;
+      p.vry = 6;
+      p.vrz = 6;
+      p.r = Math.min(1, this.tmpColor.r + 0.18);
+      p.g = Math.min(1, this.tmpColor.g + 0.18);
+      p.b = Math.min(1, this.tmpColor.b + 0.18);
+    }
+  }
+
+  public spawnGroundTelegraph(
+    pos: THREE.Vector3,
+    radius: number,
+    duration: number,
+    color = 0xef4444
+  ): void {
+    const slot = this.acquireTelegraph();
+    const safeRadius = Math.max(0.5, radius);
+    const safeDuration = Math.max(0.1, duration);
+    const groundY = Math.max(0.05, pos.y + 0.05);
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = safeDuration;
+    slot.radius = safeRadius;
+
+    slot.borderMat.color.setHex(color);
+    slot.borderMat.opacity = 0.85;
+    slot.borderMesh.position.set(pos.x, groundY + 0.01, pos.z);
+    slot.borderMesh.scale.setScalar(safeRadius);
+    slot.borderMesh.visible = true;
+
+    slot.fillMat.color.setHex(color);
+    slot.fillMat.opacity = 0.22;
+    slot.fillMesh.position.set(pos.x, groundY, pos.z);
+    slot.fillMesh.scale.setScalar(0.06);
+    slot.fillMesh.visible = true;
+  }
+
+  public spawnArmorSparks(pos: THREE.Vector3): void {
+    // Crisp cyan/white ceramic shatter flash + single pooled light
+    this.spawnSprite(pos, 0x38bdf8, 0.36, 1.05, 0.18, 0.92, true);
+    this.spawnSprite(pos, 0xf8fafc, 0.22, 0.5, 0.11, 1.0, true);
+    this.spawnLight(pos, 0x38bdf8, 22, 9, 0.16);
+
+    // High-velocity glowing cyan/ice-white metallic shards
+    for (let i = 0; i < 16; i++) {
+      const p = this.acquireGlowSlot();
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.26 + Math.random() * 0.26;
+      p.x = pos.x + (Math.random() - 0.5) * 0.2;
+      p.y = pos.y + (Math.random() - 0.5) * 0.2;
+      p.z = pos.z + (Math.random() - 0.5) * 0.2;
+
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 2.6 + Math.random() * 5.8;
+      p.vx = Math.cos(angle) * spd;
+      p.vy = 1.4 + Math.random() * 4.4;
+      p.vz = Math.sin(angle) * spd;
+      p.gravity = -13.5;
+      p.drag = 0.95;
+      p.bounce = 0.52;
+
+      p.sx = 0.045 + Math.random() * 0.03;
+      p.sy = 0.016;
+      p.sz = 0.075 + Math.random() * 0.055;
+      p.endScale = 0.1;
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 20;
+      p.vry = (Math.random() - 0.5) * 20;
+      p.vrz = (Math.random() - 0.5) * 20;
+
+      const isWhite = i % 3 === 0;
+      p.r = isWhite ? 0.94 : 0.22;
+      p.g = isWhite ? 0.98 : 0.78 + Math.random() * 0.2;
+      p.b = 1.0;
+    }
+
+    // Solid fractured ceramic/steel plate chips
+    for (let i = 0; i < 6; i++) {
+      const p = this.acquireSolidSlot();
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.36 + Math.random() * 0.28;
+      p.x = pos.x + (Math.random() - 0.5) * 0.18;
+      p.y = pos.y + (Math.random() - 0.5) * 0.18;
+      p.z = pos.z + (Math.random() - 0.5) * 0.18;
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 1.8 + Math.random() * 3.8;
+      p.vx = Math.cos(angle) * spd;
+      p.vy = 1.6 + Math.random() * 3.4;
+      p.vz = Math.sin(angle) * spd;
+      p.gravity = -15;
+      p.drag = 0.96;
+      p.bounce = 0.4;
+      p.sx = 0.065;
+      p.sy = 0.018;
+      p.sz = 0.055;
+      p.endScale = 0.25;
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 18;
+      p.vry = (Math.random() - 0.5) * 18;
+      p.vrz = (Math.random() - 0.5) * 18;
+      p.r = 0.45;
+      p.g = 0.76;
+      p.b = 0.95;
+    }
+  }
+
   public update(dt: number): void {
     const step = Math.min(dt, 0.1);
     if (step <= 0) return;
@@ -1286,6 +1887,75 @@ export class VFXManager {
         const strobe = 0.7 + Math.random() * 0.3;
         bolt.coreMat.opacity = remain * strobe;
         bolt.forkMat.opacity = remain * 0.8 * strobe;
+      }
+    }
+
+    // Update pooled chained lightning arcs
+    for (const chain of this.chainLightnings) {
+      if (!chain.active) continue;
+      chain.age += step;
+      if (chain.age >= chain.maxAge) {
+        chain.active = false;
+        chain.coreLine.visible = false;
+        chain.forkLine.visible = false;
+        chain.coreMat.opacity = 0;
+        chain.forkMat.opacity = 0;
+      } else {
+        chain.flickerTimer += step;
+        if (chain.flickerTimer >= 0.045) {
+          chain.flickerTimer = 0;
+          this.populateChainLightningGeometry(chain);
+        }
+        const remain = 1 - chain.age / chain.maxAge;
+        const strobe = 0.72 + Math.random() * 0.28;
+        chain.coreMat.opacity = remain * strobe;
+        chain.forkMat.opacity = remain * 0.88 * strobe;
+      }
+    }
+
+    // Update pooled flat ground shockwave rings
+    for (const ring of this.groundRings) {
+      if (!ring.active) continue;
+      if (ring.delay > 0) {
+        ring.delay -= step;
+        if (ring.delay <= 0) {
+          ring.mesh.visible = true;
+          ring.mat.opacity = ring.startOpacity;
+        }
+        continue;
+      }
+      ring.age += step;
+      if (ring.age >= ring.maxAge) {
+        ring.active = false;
+        ring.mesh.visible = false;
+        ring.mat.opacity = 0;
+      } else {
+        const t = ring.age / ring.maxAge;
+        const easeOut = 1 - Math.pow(1 - t, 2.4);
+        const rad = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
+        ring.mesh.scale.setScalar(rad);
+        ring.mat.opacity = ring.startOpacity * (1 - t);
+      }
+    }
+
+    // Update pooled pulsing ground warning telegraphs
+    for (const tg of this.telegraphs) {
+      if (!tg.active) continue;
+      tg.age += step;
+      if (tg.age >= tg.maxAge) {
+        tg.active = false;
+        tg.borderMesh.visible = false;
+        tg.fillMesh.visible = false;
+        tg.borderMat.opacity = 0;
+        tg.fillMat.opacity = 0;
+      } else {
+        const t = tg.age / tg.maxAge;
+        const pulseRate = 12 + t * 24;
+        const pulse = 0.55 + 0.45 * Math.sin(tg.age * pulseRate);
+        tg.borderMat.opacity = 0.65 + 0.35 * pulse;
+        const fillRadius = Math.max(0.06, tg.radius * t);
+        tg.fillMesh.scale.setScalar(fillRadius);
+        tg.fillMat.opacity = (0.18 + t * 0.36) * (0.7 + 0.3 * pulse);
       }
     }
   }
@@ -1411,6 +2081,25 @@ export class VFXManager {
       bolt.forkLine.visible = false;
       bolt.coreMat.opacity = 0;
       bolt.forkMat.opacity = 0;
+    }
+    for (const chain of this.chainLightnings) {
+      chain.active = false;
+      chain.coreLine.visible = false;
+      chain.forkLine.visible = false;
+      chain.coreMat.opacity = 0;
+      chain.forkMat.opacity = 0;
+    }
+    for (const ring of this.groundRings) {
+      ring.active = false;
+      ring.mesh.visible = false;
+      ring.mat.opacity = 0;
+    }
+    for (const tg of this.telegraphs) {
+      tg.active = false;
+      tg.borderMesh.visible = false;
+      tg.fillMesh.visible = false;
+      tg.borderMat.opacity = 0;
+      tg.fillMat.opacity = 0;
     }
   }
 }

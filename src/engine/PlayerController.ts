@@ -20,6 +20,8 @@ export interface PlayerInputFrame {
   interactHeld: boolean;
   wantsGrenadeHold: boolean;
   grenadeReleased: boolean;
+  wantsMonkeyBomb: boolean;
+  slideJustStarted: boolean;
   switchSlot: number | null;
   scrollDir: number;
   wantsPause: boolean;
@@ -29,23 +31,35 @@ export interface PlayerInputFrame {
 const PLAYER_RADIUS = 0.38;
 const STANDING_HEIGHT = 1.85;
 const CROUCH_HEIGHT = 1.2;
+const SLIDE_HEIGHT = 1.05;
 const DOWNED_HEIGHT = 0.7;
 
 const STANDING_EYE = 1.65;
 const CROUCH_EYE = 1.05;
+const SLIDE_EYE = 0.82;
 const DOWNED_EYE = 0.55;
 
 const CEILING_Y = 4.6;
 const GRAVITY = -17.0;
 const JUMP_VELOCITY = 5.85;
 
-const BASE_WALK_SPEED = 4.85;
+const BASE_WALK_SPEED = 5.15;
 const SPRINT_SPEED_MULT = 1.52;
 const ADS_SPEED_MULT = 0.62;
-const CROUCH_SPEED_MULT = 0.58;
+const CROUCH_SPEED_MULT = 0.6;
 const DOWNED_SPEED = 1.35;
 
-const HEALTH_REGEN_DELAY = 3.5;
+const SLIDE_INITIAL_SPEED = 10.6;
+const SLIDE_INITIAL_SPEED_STAMINUP = 11.8;
+const SLIDE_DURATION = 0.68;
+const SLIDE_COOLDOWN = 0.85;
+const SLIDE_STAMINA_COST = 18;
+const SLIDE_CANCEL_SPRINT_MIN_ELAPSED = 0.22;
+const SLIDE_CAMERA_ROLL = 0.095;
+const SLIDE_FOV_BOOST = 6;
+
+const HEALTH_REGEN_DELAY_BASE = 3.0;
+const HEALTH_REGEN_DELAY_QR = 2.1;
 const MAX_PITCH = 1.46;
 
 function clamp(v: number, min: number, max: number): number {
@@ -84,6 +98,9 @@ export class PlayerController {
   private queuedInteract = false;
   private queuedGrenadePress = false;
   private queuedGrenadeRelease = false;
+  private queuedMonkeyBomb = false;
+  private queuedCrouchPress = false;
+  private queuedSprintPress = false;
   private queuedSwitchSlot: number | null = null;
   private queuedScrollDir = 0;
   private queuedPause = false;
@@ -103,7 +120,12 @@ export class PlayerController {
   private hadJuggernog = false;
   private hadStaminUp = false;
 
-  // Camera feel: eye height, bobbing, recoil spring, roll/flinch
+  // Tactical slide locked direction & roll sign
+  private slideDirX = 0;
+  private slideDirZ = -1;
+  private slideRollSign = 1;
+
+  // Camera feel: eye height, bobbing, recoil spring, roll/flinch, dynamic FOV
   private currentEyeHeight = STANDING_EYE;
   private bobPhase = 0;
   private bobAmount = 0;
@@ -111,6 +133,7 @@ export class PlayerController {
   private recoilYawOffset = 0;
   private strafeRoll = 0;
   private hurtTilt = 0;
+  private dynamicFovOffset = 0;
 
   // Bound event handlers for clean dispose()
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -163,6 +186,9 @@ export class PlayerController {
       pitch: 0,
       hp: baseMaxHp,
       maxHp: baseMaxHp,
+      armor: 0,
+      maxArmor: 150,
+      hitGraceTimer: 0,
       stamina: 100,
       maxStamina: 100,
       points: 500,
@@ -170,15 +196,21 @@ export class PlayerController {
       isGrounded: true,
       isSprinting: false,
       isCrouching: false,
+      isSliding: false,
+      slideTimer: 0,
+      slideCooldown: 0,
       isAds: false,
       isDowned: false,
       reviveTimer: 0,
       quickReviveUses: 0,
       damageCooldown: 99,
       hurtFlash: 0,
+      armorFlash: 0,
       damageDirection: null,
       grenades: 2,
       maxGrenades: 4,
+      monkeyBombs: 0,
+      maxMonkeyBombs: 2,
       cookingGrenade: false,
       grenadeCookTime: 0,
       perks: new Set<PerkId>(),
@@ -199,6 +231,10 @@ export class PlayerController {
     this.recoilYawOffset = 0;
     this.strafeRoll = 0;
     this.hurtTilt = 0;
+    this.dynamicFovOffset = 0;
+    this.slideDirX = -Math.sin(spawnYaw);
+    this.slideDirZ = -Math.cos(spawnYaw);
+    this.slideRollSign = 1;
     this.sprintExhausted = false;
     this.sprintRegenDelay = 0;
     this.hadJuggernog = false;
@@ -277,6 +313,9 @@ export class PlayerController {
       this.queuedInteract = false;
       this.queuedGrenadePress = false;
       this.queuedGrenadeRelease = false;
+      this.queuedMonkeyBomb = false;
+      this.queuedCrouchPress = false;
+      this.queuedSprintPress = false;
       this.queuedSwitchSlot = null;
       this.queuedScrollDir = 0;
       this.queuedToggleMinimap = false;
@@ -299,6 +338,8 @@ export class PlayerController {
         interactHeld: false,
         wantsGrenadeHold: false,
         grenadeReleased: false,
+        wantsMonkeyBomb: false,
+        slideJustStarted: false,
         switchSlot: null,
         scrollDir: 0,
         wantsPause,
@@ -354,7 +395,7 @@ export class PlayerController {
       }
     }
 
-    // 2. Recoil & Hurt Recovery
+    // 2. Recoil, Hit Grace, Armor Flash & Hurt Recovery
     const recoilDecay = Math.exp(-13.0 * safeDt);
     this.recoilPitchOffset *= recoilDecay;
     this.recoilYawOffset *= recoilDecay;
@@ -362,6 +403,9 @@ export class PlayerController {
     if (Math.abs(this.recoilYawOffset) < 0.0001) this.recoilYawOffset = 0;
 
     this.hurtTilt *= Math.exp(-10.0 * safeDt);
+    this.state.hitGraceTimer = Math.max(0, this.state.hitGraceTimer - safeDt);
+    this.state.armorFlash = Math.max(0, this.state.armorFlash - safeDt * 2.2);
+    this.state.slideCooldown = Math.max(0, this.state.slideCooldown - safeDt);
 
     // 3. Health Regen, Perk Stat Sync & Downed Stance
     const hasJug = this.state.perks.has('juggernog');
@@ -388,23 +432,29 @@ export class PlayerController {
       this.state.damageDirection = null;
     }
 
+    const regenDelay = this.state.perks.has('quick_revive')
+      ? HEALTH_REGEN_DELAY_QR
+      : HEALTH_REGEN_DELAY_BASE;
+
     if (this.state.isDowned) {
       // Note: GameEngine advances reviveTimer and triggers the revival knockback burst at 4.0s
       this.state.isSprinting = false;
       this.state.isAds = false;
       this.state.isCrouching = false;
+      this.state.isSliding = false;
+      this.state.slideTimer = 0;
       this.adsToggled = false;
       this.crouchToggled = false;
     } else if (
       this.state.hp > 0 &&
       this.state.hp < this.state.maxHp &&
-      this.state.damageCooldown >= HEALTH_REGEN_DELAY
+      this.state.damageCooldown >= regenDelay
     ) {
       // Rapid authentic CoD Zombies health regen (~2.1s from critical to full)
       this.state.hp = Math.min(this.state.maxHp, this.state.hp + this.state.maxHp * 0.48 * safeDt);
     }
 
-    // 4. Stance (ADS, Crouch, Sprint)
+    // 4. Stance (Tactical Sprint-Slide, Slide-Cancel, ADS, Crouch, Sprint)
     const hasStaminUp = this.state.perks.has('stamin_up');
     const desiredMaxStamina = hasStaminUp ? 200 : 100;
     if (this.state.maxStamina !== desiredMaxStamina) {
@@ -433,13 +483,106 @@ export class PlayerController {
       ? false
       : this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
 
-    // Crouch check (C toggle or Ctrl hold); jump or sprint breaks toggle crouch
-    const wantsCrouch = !aiOverride && !this.state.isDowned && (ctrlHeld || this.crouchToggled);
-    if (wantsCrouch) {
+    const sinY = Math.sin(this.state.yaw);
+    const cosY = Math.cos(this.state.yaw);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const rightX = cosY;
+    const rightZ = -sinY;
+
+    let slideJustStarted = false;
+    let slideCanceledIntoSprint = false;
+
+    // Check Tactical Sprint-Slide initiation BEFORE normal crouch/sprint transitions
+    if (
+      !aiOverride &&
+      this.queuedCrouchPress &&
+      !this.state.isSliding &&
+      this.state.isSprinting &&
+      this.state.isGrounded &&
+      !this.state.isDowned &&
+      this.state.slideCooldown <= 0 &&
+      this.state.stamina >= SLIDE_STAMINA_COST
+    ) {
+      const vx = this.state.velocity.x;
+      const vz = this.state.velocity.z;
+      const vLen = Math.hypot(vx, vz);
+      if (vLen > 0.25) {
+        this.slideDirX = vx / vLen;
+        this.slideDirZ = vz / vLen;
+      } else {
+        this.slideDirX = fwdX;
+        this.slideDirZ = fwdZ;
+      }
+      this.slideRollSign = moveRight < -0.1 ? -1 : 1;
+
+      this.state.isSliding = true;
       this.state.isCrouching = true;
-    } else if (this.state.isCrouching) {
-      if (this.hasHeadroomToStand(colliders)) {
+      this.state.isSprinting = false;
+      this.state.isAds = false;
+      this.adsToggled = false;
+      this.state.slideTimer = SLIDE_DURATION;
+      this.state.stamina = Math.max(0, this.state.stamina - SLIDE_STAMINA_COST);
+      this.sprintRegenDelay = 0.55;
+      if (this.state.stamina <= 0.01) {
+        this.sprintExhausted = true;
+      }
+      slideJustStarted = true;
+
+      const initSpeed = hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED;
+      this.state.velocity.x = this.slideDirX * initSpeed;
+      this.state.velocity.z = this.slideDirZ * initSpeed;
+    }
+
+    // Active Slide update & Slide-Cancel handling (skip on exact initiation frame)
+    if (this.state.isSliding && !slideJustStarted) {
+      const slideElapsed = SLIDE_DURATION - this.state.slideTimer;
+
+      // Slide-Cancel #1: Space mid-slide cancels into momentum-preserving jump (only if headroom!)
+      if (this.queuedJump) {
+        this.queuedJump = false;
+        if (
+          this.state.isGrounded &&
+          !this.state.isDowned &&
+          this.hasHeadroomToStand(colliders)
+        ) {
+          this.state.isSliding = false;
+          this.state.slideTimer = 0;
+          this.state.slideCooldown = SLIDE_COOLDOWN;
+          this.state.isCrouching = false;
+          this.crouchToggled = false;
+          this.state.velocity.y = JUMP_VELOCITY;
+          this.state.isGrounded = false;
+        }
+      } else if (
+        // Slide-Cancel #2: Pressing Shift again after 0.22s pops smoothly back into sprint if headroom allows
+        this.queuedSprintPress &&
+        slideElapsed >= SLIDE_CANCEL_SPRINT_MIN_ELAPSED &&
+        !this.state.isDowned &&
+        !this.sprintExhausted &&
+        this.state.stamina > 0 &&
+        this.hasHeadroomToStand(colliders)
+      ) {
+        this.state.isSliding = false;
+        this.state.slideTimer = 0;
+        this.state.slideCooldown = SLIDE_COOLDOWN;
         this.state.isCrouching = false;
+        this.crouchToggled = false;
+        this.state.isSprinting = true;
+        slideCanceledIntoSprint = true;
+      } else {
+        // Advance slide timer
+        this.state.slideTimer = Math.max(0, this.state.slideTimer - safeDt);
+        if (this.state.slideTimer <= 0 || this.state.isDowned) {
+          this.state.isSliding = false;
+          this.state.slideTimer = 0;
+          this.state.slideCooldown = SLIDE_COOLDOWN;
+          if (ctrlHeld || this.crouchToggled || !this.hasHeadroomToStand(colliders)) {
+            this.state.isCrouching = true;
+          } else {
+            this.state.isCrouching = false;
+          }
+        }
       }
     }
 
@@ -447,47 +590,67 @@ export class PlayerController {
     const wantsAds =
       !this.state.isDowned && (aiOverride ? aiOverride.ads : this.mouseRightDown || this.adsToggled);
 
-    // Sprint eligibility
-    const canSprint =
-      !this.state.isDowned &&
-      !wantsAds &&
-      shiftHeld &&
-      moveForward > 0.2 &&
-      !this.sprintExhausted &&
-      this.state.stamina > 0;
-
-    if (canSprint) {
-      if (this.state.isCrouching && this.hasHeadroomToStand(colliders)) {
-        this.state.isCrouching = false;
-        this.crouchToggled = false;
-      }
-      this.state.isSprinting = !this.state.isCrouching;
-    } else {
+    if (this.state.isSliding) {
+      // Remain crouched/non-sprinting while sliding; ADS allowed for tactical slide-hip/cant
+      this.state.isCrouching = true;
       this.state.isSprinting = false;
-    }
-
-    if (this.state.isSprinting) {
-      this.adsToggled = false;
-      this.state.isAds = false;
-      const drainRate = 24;
-      this.state.stamina = Math.max(0, this.state.stamina - drainRate * safeDt);
-      this.sprintRegenDelay = 0.55;
-      if (this.state.stamina <= 0.01) {
-        this.sprintExhausted = true;
-        this.state.isSprinting = false;
-      }
-    } else {
       this.state.isAds = wantsAds;
       if (this.sprintRegenDelay > 0) {
         this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - safeDt);
+      }
+    } else {
+      // Crouch check (C toggle or Ctrl hold); jump or sprint breaks toggle crouch
+      const wantsCrouch = !aiOverride && !this.state.isDowned && (ctrlHeld || this.crouchToggled);
+      if (wantsCrouch) {
+        this.state.isCrouching = true;
+      } else if (this.state.isCrouching) {
+        if (this.hasHeadroomToStand(colliders)) {
+          this.state.isCrouching = false;
+        }
+      }
+
+      // Sprint eligibility
+      const canSprint =
+        !this.state.isDowned &&
+        !wantsAds &&
+        (shiftHeld || slideCanceledIntoSprint) &&
+        (moveForward > 0.2 || slideCanceledIntoSprint) &&
+        !this.sprintExhausted &&
+        this.state.stamina > 0;
+
+      if (canSprint) {
+        if (this.state.isCrouching && this.hasHeadroomToStand(colliders)) {
+          this.state.isCrouching = false;
+          this.crouchToggled = false;
+        }
+        this.state.isSprinting = !this.state.isCrouching;
       } else {
-        const regenRate = hasStaminUp ? 36 : 26;
-        this.state.stamina = Math.min(
-          this.state.maxStamina,
-          this.state.stamina + regenRate * safeDt
-        );
-        if (this.sprintExhausted && this.state.stamina >= 20) {
-          this.sprintExhausted = false;
+        this.state.isSprinting = false;
+      }
+
+      if (this.state.isSprinting) {
+        this.adsToggled = false;
+        this.state.isAds = false;
+        const drainRate = 24;
+        this.state.stamina = Math.max(0, this.state.stamina - drainRate * safeDt);
+        this.sprintRegenDelay = 0.55;
+        if (this.state.stamina <= 0.01) {
+          this.sprintExhausted = true;
+          this.state.isSprinting = false;
+        }
+      } else {
+        this.state.isAds = wantsAds;
+        if (this.sprintRegenDelay > 0) {
+          this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - safeDt);
+        } else {
+          const regenRate = hasStaminUp ? 36 : 26;
+          this.state.stamina = Math.min(
+            this.state.maxStamina,
+            this.state.stamina + regenRate * safeDt
+          );
+          if (this.sprintExhausted && this.state.stamina >= 20) {
+            this.sprintExhausted = false;
+          }
         }
       }
     }
@@ -496,55 +659,68 @@ export class PlayerController {
     const activeWeapon = this.state.weapons[this.state.activeWeaponIndex];
     const weaponMoveMult = activeWeapon ? WEAPONS[activeWeapon.id].moveSpeedMult : 1.0;
 
-    let maxSpeed = BASE_WALK_SPEED * weaponMoveMult;
-    if (hasStaminUp) maxSpeed *= 1.18;
-    if (this.state.isDowned) {
-      maxSpeed = DOWNED_SPEED;
-    } else if (this.state.isSprinting) {
-      maxSpeed *= SPRINT_SPEED_MULT;
-    } else if (this.state.isCrouching) {
-      maxSpeed *= CROUCH_SPEED_MULT;
-    } else if (this.state.isAds) {
-      maxSpeed *= ADS_SPEED_MULT;
-    }
+    if (this.state.isSliding) {
+      // Exponential velocity decay from SLIDE_INITIAL_SPEED down to crouch speed (~3.1 m/s)
+      const initSpeed = hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED;
+      const endSpeed = BASE_WALK_SPEED * CROUCH_SPEED_MULT * weaponMoveMult * (hasStaminUp ? 1.18 : 1.0);
+      const progress = clamp(1 - this.state.slideTimer / SLIDE_DURATION, 0, 1);
+      const decayK = 2.8;
+      const expFloor = Math.exp(-decayK);
+      const decayRatio = (Math.exp(-decayK * progress) - expFloor) / (1 - expFloor);
+      const slideSpeed = endSpeed + (initSpeed - endSpeed) * decayRatio;
 
-    const sinY = Math.sin(this.state.yaw);
-    const cosY = Math.cos(this.state.yaw);
-    const fwdX = -sinY;
-    const fwdZ = -cosY;
-    const rightX = cosY;
-    const rightZ = -sinY;
+      // Locked initial slide direction with ~25% lateral steer
+      const perpRightX = -this.slideDirZ;
+      const perpRightZ = this.slideDirX;
+      const steerX = this.slideDirX + perpRightX * moveRight * 0.25;
+      const steerZ = this.slideDirZ + perpRightZ * moveRight * 0.25;
+      const steerLen = Math.hypot(steerX, steerZ) || 1;
+      this.state.velocity.x = (steerX / steerLen) * slideSpeed;
+      this.state.velocity.z = (steerZ / steerLen) * slideSpeed;
+    } else {
+      let maxSpeed = BASE_WALK_SPEED * weaponMoveMult;
+      if (hasStaminUp) maxSpeed *= 1.18;
+      if (this.state.isDowned) {
+        maxSpeed = DOWNED_SPEED;
+      } else if (this.state.isSprinting) {
+        maxSpeed *= SPRINT_SPEED_MULT;
+      } else if (this.state.isCrouching) {
+        maxSpeed *= CROUCH_SPEED_MULT;
+      } else if (this.state.isAds) {
+        maxSpeed *= ADS_SPEED_MULT;
+      }
 
-    let wishX = fwdX * moveForward + rightX * moveRight;
-    let wishZ = fwdZ * moveForward + rightZ * moveRight;
-    const wishLen = Math.hypot(wishX, wishZ);
-    if (wishLen > 0.0001) {
-      wishX = (wishX / wishLen) * maxSpeed;
-      wishZ = (wishZ / wishLen) * maxSpeed;
-    }
+      let wishX = fwdX * moveForward + rightX * moveRight;
+      let wishZ = fwdZ * moveForward + rightZ * moveRight;
+      const wishLen = Math.hypot(wishX, wishZ);
+      if (wishLen > 0.0001) {
+        wishX = (wishX / wishLen) * maxSpeed;
+        wishZ = (wishZ / wishLen) * maxSpeed;
+      }
 
-    const response = this.state.isGrounded ? (hasMoveInput ? 18 : 15) : 5.5;
-    const blend = 1 - Math.exp(-response * safeDt);
-    this.state.velocity.x += (wishX - this.state.velocity.x) * blend;
-    this.state.velocity.z += (wishZ - this.state.velocity.z) * blend;
+      const response = this.state.isGrounded ? (hasMoveInput ? 18 : 15) : 5.5;
+      const blend = 1 - Math.exp(-response * safeDt);
+      this.state.velocity.x += (wishX - this.state.velocity.x) * blend;
+      this.state.velocity.z += (wishZ - this.state.velocity.z) * blend;
 
-    if (!hasMoveInput && Math.hypot(this.state.velocity.x, this.state.velocity.z) < 0.02) {
-      this.state.velocity.x = 0;
-      this.state.velocity.z = 0;
-    }
+      if (!hasMoveInput && Math.hypot(this.state.velocity.x, this.state.velocity.z) < 0.02) {
+        this.state.velocity.x = 0;
+        this.state.velocity.z = 0;
+      }
 
-    // Jump
-    if (this.queuedJump) {
-      this.queuedJump = false;
-      if (this.state.isGrounded && !this.state.isDowned) {
-        if (this.state.isCrouching) {
-          if (this.hasHeadroomToStand(colliders)) {
-            this.state.isCrouching = false;
-            this.crouchToggled = false;
+      // Jump
+      if (this.queuedJump) {
+        this.queuedJump = false;
+        if (this.state.isGrounded && !this.state.isDowned) {
+          if (this.state.isCrouching) {
+            if (this.hasHeadroomToStand(colliders)) {
+              this.state.isCrouching = false;
+              this.crouchToggled = false;
+            }
           }
+          this.state.velocity.y = JUMP_VELOCITY;
+          this.state.isGrounded = false;
         }
-        this.state.velocity.y = JUMP_VELOCITY;
-        this.state.isGrounded = false;
       }
     }
 
@@ -554,16 +730,18 @@ export class PlayerController {
     const playerHeight = this.getPlayerHeight();
     this.moveAndCollide(safeDt, colliders, playerHeight);
 
-    // 6. Smooth Eye Height & View Bobbing
+    // 6. Smooth Eye Height, View Bobbing, Roll & Dynamic FOV Offset
     const targetEye = this.state.isDowned
       ? DOWNED_EYE
-      : this.state.isCrouching
-        ? CROUCH_EYE
-        : STANDING_EYE;
-    this.currentEyeHeight += (targetEye - this.currentEyeHeight) * (1 - Math.exp(-13 * safeDt));
+      : this.state.isSliding
+        ? SLIDE_EYE
+        : this.state.isCrouching
+          ? CROUCH_EYE
+          : STANDING_EYE;
+    this.currentEyeHeight += (targetEye - this.currentEyeHeight) * (1 - Math.exp(-15 * safeDt));
 
     const horizSpeed = Math.hypot(this.state.velocity.x, this.state.velocity.z);
-    if (this.state.isGrounded && horizSpeed > 0.2 && !this.state.isDowned) {
+    if (this.state.isGrounded && horizSpeed > 0.2 && !this.state.isDowned && !this.state.isSliding) {
       const bobFreq = this.state.isSprinting ? 11.5 : 8.2;
       this.bobPhase += safeDt * bobFreq * clamp(horizSpeed / BASE_WALK_SPEED, 0.4, 1.5);
       const targetBob = clamp(horizSpeed / (BASE_WALK_SPEED * SPRINT_SPEED_MULT), 0, 1);
@@ -572,8 +750,22 @@ export class PlayerController {
       this.bobAmount += (0 - this.bobAmount) * (1 - Math.exp(-10 * safeDt));
     }
 
-    const targetRoll = this.state.isDowned ? 0.08 : -moveRight * (this.state.isAds ? 0.005 : 0.016);
-    this.strafeRoll += (targetRoll - this.strafeRoll) * (1 - Math.exp(-10 * safeDt));
+    const targetRoll = this.state.isDowned
+      ? 0.08
+      : this.state.isSliding
+        ? this.slideRollSign * SLIDE_CAMERA_ROLL
+        : -moveRight * (this.state.isAds ? 0.005 : 0.016);
+    this.strafeRoll += (targetRoll - this.strafeRoll) * (1 - Math.exp(-12 * safeDt));
+
+    const targetFovOffset =
+      this.state.isAds || this.state.isDowned
+        ? 0
+        : this.state.isSliding
+          ? SLIDE_FOV_BOOST
+          : this.state.isSprinting
+            ? 5
+            : 0;
+    this.dynamicFovOffset += (targetFovOffset - this.dynamicFovOffset) * (1 - Math.exp(-14 * safeDt));
 
     // 7. Package PlayerInputFrame & Flush Queued Edge-Triggers
     // Note: GameEngine drives grenadeCookTime, auto-detonation, and grenade count from these inputs.
@@ -615,6 +807,8 @@ export class PlayerController {
         interactHeld: aiOverride.interact && !this.state.isDowned,
         wantsGrenadeHold: aiGrenadeStart && !this.state.isDowned,
         grenadeReleased: aiGrenadeRelease && !this.state.isDowned,
+        wantsMonkeyBomb: false,
+        slideJustStarted: false,
         switchSlot: null,
         scrollDir: aiSwitchJust ? 1 : 0,
         wantsPause,
@@ -641,6 +835,8 @@ export class PlayerController {
         interactHeld: interactHeld && !this.state.isDowned,
         wantsGrenadeHold,
         grenadeReleased,
+        wantsMonkeyBomb: this.queuedMonkeyBomb && !this.state.isDowned,
+        slideJustStarted,
         switchSlot: this.queuedSwitchSlot,
         scrollDir: this.queuedScrollDir,
         wantsPause,
@@ -654,6 +850,9 @@ export class PlayerController {
     this.queuedInteract = false;
     this.queuedGrenadePress = false;
     this.queuedGrenadeRelease = false;
+    this.queuedMonkeyBomb = false;
+    this.queuedCrouchPress = false;
+    this.queuedSprintPress = false;
     this.queuedSwitchSlot = null;
     this.queuedScrollDir = 0;
     this.queuedToggleMinimap = false;
@@ -663,6 +862,7 @@ export class PlayerController {
 
   private getPlayerHeight(): number {
     if (this.state.isDowned) return DOWNED_HEIGHT;
+    if (this.state.isSliding) return SLIDE_HEIGHT;
     if (this.state.isCrouching) return CROUCH_HEIGHT;
     return STANDING_HEIGHT;
   }
@@ -673,7 +873,7 @@ export class PlayerController {
     const z = this.state.position.z;
     if (y + STANDING_HEIGHT > CEILING_Y) return false;
     const r = PLAYER_RADIUS - 0.02;
-    const checkMinY = y + CROUCH_HEIGHT * 0.9;
+    const checkMinY = y + SLIDE_HEIGHT * 0.9;
     const checkMaxY = y + STANDING_HEIGHT;
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
@@ -803,29 +1003,98 @@ export class PlayerController {
   }
 
   takeDamage(
-    amount: number,
-    sourcePos: THREE.Vector3,
-    difficulty: DifficultyMode
-  ): { downed: boolean; gameOver: boolean; hitApplied: boolean } {
-    this.difficulty = difficulty;
-    if (amount <= 0 || this.state.isDowned) {
-      return { downed: false, gameOver: false, hitApplied: false };
+    damage: number,
+    fromPos?: THREE.Vector3,
+    difficultyOrExplosive?: DifficultyMode | boolean,
+    isExplosiveArg = false
+  ): {
+    applied: boolean;
+    hitApplied: boolean;
+    downed: boolean;
+    dead: boolean;
+    gameOver: boolean;
+    armorHit: boolean;
+    armorBroken: boolean;
+  } {
+    let isExplosive = isExplosiveArg;
+    if (typeof difficultyOrExplosive === 'string') {
+      this.difficulty = difficultyOrExplosive;
+    } else if (typeof difficultyOrExplosive === 'boolean') {
+      isExplosive = difficultyOrExplosive;
+    }
+
+    if (damage <= 0 || this.state.isDowned) {
+      return {
+        applied: false,
+        hitApplied: false,
+        downed: false,
+        dead: false,
+        gameOver: false,
+        armorHit: false,
+        armorBroken: false,
+      };
+    }
+
+    // PhD Slider grants complete immunity to explosive damage!
+    if (isExplosive && this.state.perks.has('phd_slider')) {
+      return {
+        applied: false,
+        hitApplied: false,
+        downed: false,
+        dead: false,
+        gameOver: false,
+        armorHit: false,
+        armorBroken: false,
+      };
+    }
+
+    // Anti-windmill hit grace window prevents unfair same-frame multi-hits
+    if (!isExplosive && this.state.hitGraceTimer > 0) {
+      return {
+        applied: false,
+        hitApplied: false,
+        downed: false,
+        dead: false,
+        gameOver: false,
+        armorHit: false,
+        armorBroken: false,
+      };
+    }
+
+    if (!isExplosive) {
+      this.state.hitGraceTimer = this.difficulty === 'hardcore' ? 0.18 : 0.28;
     }
 
     // Calculate relative damage direction angle (0 = front, +PI/2 = right, -PI/2 = left, PI = behind)
-    const dx = sourcePos.x - this.state.position.x;
-    const dz = sourcePos.z - this.state.position.z;
-    const fx = -Math.sin(this.state.yaw);
-    const fz = -Math.cos(this.state.yaw);
-    const rx = Math.cos(this.state.yaw);
-    const rz = -Math.sin(this.state.yaw);
-    const dotFwd = dx * fx + dz * fz;
-    const dotRight = dx * rx + dz * rz;
-    this.state.damageDirection = Math.atan2(dotRight, dotFwd);
+    if (fromPos) {
+      const dx = fromPos.x - this.state.position.x;
+      const dz = fromPos.z - this.state.position.z;
+      const fx = -Math.sin(this.state.yaw);
+      const fz = -Math.cos(this.state.yaw);
+      const rx = Math.cos(this.state.yaw);
+      const rz = -Math.sin(this.state.yaw);
+      const dotFwd = dx * fx + dz * fz;
+      const dotRight = dx * rx + dz * rz;
+      this.state.damageDirection = Math.atan2(dotRight, dotFwd);
+    }
 
-    this.state.hp = Math.max(0, this.state.hp - amount);
+    // Armor Vest absorbs 60% of incoming damage into armor plates
+    const prevArmor = this.state.armor;
+    let hpDamage = damage;
+    let armorHit = false;
+    let armorBroken = false;
+    if (prevArmor > 0) {
+      const absorb = Math.min(prevArmor, damage * 0.6);
+      this.state.armor = Math.max(0, prevArmor - absorb);
+      hpDamage = Math.max(0, damage - absorb);
+      armorHit = absorb > 0;
+      armorBroken = this.state.armor <= 0;
+      this.state.armorFlash = 1.0;
+    }
+
+    this.state.hp = Math.max(0, this.state.hp - hpDamage);
     this.state.damageCooldown = 0;
-    this.state.hurtFlash = Math.min(1, this.state.hurtFlash + 0.78);
+    this.state.hurtFlash = Math.min(1, this.state.hurtFlash + (armorHit ? 0.52 : 0.78));
     this.hurtTilt = (Math.random() < 0.5 ? -1 : 1) * 0.065;
 
     if (this.state.hp <= 0) {
@@ -835,22 +1104,59 @@ export class PlayerController {
         this.state.isDowned = true;
         this.state.reviveTimer = 0;
         this.state.isSprinting = false;
+        this.state.isSliding = false;
+        this.state.slideTimer = 0;
         this.state.isAds = false;
         this.state.cookingGrenade = false;
         this.state.grenadeCookTime = 0;
         this.adsToggled = false;
-        return { downed: true, gameOver: false, hitApplied: true };
+        return {
+          applied: true,
+          hitApplied: true,
+          downed: true,
+          dead: false,
+          gameOver: false,
+          armorHit,
+          armorBroken,
+        };
       }
 
       this.state.isDowned = true;
       this.state.isSprinting = false;
+      this.state.isSliding = false;
+      this.state.slideTimer = 0;
       this.state.isAds = false;
       this.state.cookingGrenade = false;
       this.adsToggled = false;
-      return { downed: true, gameOver: true, hitApplied: true };
+      return {
+        applied: true,
+        hitApplied: true,
+        downed: true,
+        dead: true,
+        gameOver: true,
+        armorHit,
+        armorBroken,
+      };
     }
 
-    return { downed: false, gameOver: false, hitApplied: true };
+    return {
+      applied: true,
+      hitApplied: true,
+      downed: false,
+      dead: false,
+      gameOver: false,
+      armorHit,
+      armorBroken,
+    };
+  }
+
+  refillArmor(amount = 150): boolean {
+    if (amount <= 0 || this.state.armor >= this.state.maxArmor) {
+      return false;
+    }
+    this.state.armor = Math.min(this.state.maxArmor, this.state.armor + amount);
+    this.state.armorFlash = 0.6;
+    return true;
   }
 
   completeRevive(): void {
@@ -859,6 +1165,11 @@ export class PlayerController {
     this.state.hp = this.state.maxHp;
     this.state.damageCooldown = 99;
     this.state.hurtFlash = 0;
+    this.state.armorFlash = 0;
+    this.state.hitGraceTimer = 0;
+    this.state.isSliding = false;
+    this.state.slideTimer = 0;
+    this.state.slideCooldown = 0;
   }
 
   awardPoints(amount: number, doublePointsActive: boolean): number {
@@ -886,6 +1197,22 @@ export class PlayerController {
       this.state.stamina = 200;
       this.hadStaminUp = true;
     }
+  }
+
+  getDynamicFovOffset(): number {
+    return this.dynamicFovOffset;
+  }
+
+  getStanceSpreadMultiplier(): number {
+    if (this.state.isSliding) return 0.85;
+    if (this.state.isCrouching) return 0.65;
+    return 1.0;
+  }
+
+  getStanceRecoilMultiplier(): number {
+    if (this.state.isSliding) return 0.85;
+    if (this.state.isCrouching) return 0.7;
+    return 1.0;
   }
 
   getEyePosition(out?: THREE.Vector3): THREE.Vector3 {
@@ -931,12 +1258,14 @@ export class PlayerController {
     camera.rotation.x = clamp(this.state.pitch + this.recoilPitchOffset, -MAX_PITCH, MAX_PITCH);
     camera.rotation.z = this.strafeRoll + this.hurtTilt;
 
-    // Smooth FOV transition for ADS & Sprint
+    // Smooth FOV transition for ADS, Tactical Slide (+6 deg) & Sprint (+5 deg)
     const targetFov = this.state.isAds
       ? adsFov
-      : this.state.isSprinting
-        ? Math.min(115, baseFov + 5)
-        : baseFov;
+      : this.state.isSliding
+        ? Math.min(115, baseFov + SLIDE_FOV_BOOST)
+        : this.state.isSprinting
+          ? Math.min(115, baseFov + 5)
+          : baseFov;
     const prevFov = camera.fov;
     camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-14 * safeDt));
     if (Math.abs(camera.fov - prevFov) > 0.01) {
@@ -969,6 +1298,9 @@ export class PlayerController {
     this.queuedInteract = false;
     this.queuedGrenadePress = false;
     this.queuedGrenadeRelease = false;
+    this.queuedMonkeyBomb = false;
+    this.queuedCrouchPress = false;
+    this.queuedSprintPress = false;
     this.queuedSwitchSlot = null;
     this.queuedScrollDir = 0;
     this.queuedPause = false;
@@ -1015,6 +1347,9 @@ export class PlayerController {
       case 'KeyG':
         this.queuedGrenadePress = true;
         break;
+      case 'KeyT':
+        this.queuedMonkeyBomb = true;
+        break;
       case 'KeyZ':
         if (this.wasPlaying) {
           this.adsToggled = !this.adsToggled;
@@ -1022,7 +1357,20 @@ export class PlayerController {
         break;
       case 'KeyC':
         if (this.wasPlaying) {
+          this.queuedCrouchPress = true;
           this.crouchToggled = !this.crouchToggled;
+        }
+        break;
+      case 'ControlLeft':
+      case 'ControlRight':
+        if (this.wasPlaying) {
+          this.queuedCrouchPress = true;
+        }
+        break;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        if (this.wasPlaying) {
+          this.queuedSprintPress = true;
         }
         break;
       case 'Space':

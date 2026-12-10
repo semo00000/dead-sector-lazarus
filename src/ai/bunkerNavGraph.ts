@@ -6,7 +6,7 @@ export interface BunkerNavNode {
   x: number;
   z: number;
   zone: ZoneId | 'door';
-  doorIndex?: number; // 0..3 for doorway pass-through nodes
+  doorIndex?: number; // 0..5 for doorway pass-through nodes
 }
 
 export const ZONE_TO_INDEX: Record<ZoneId, number> = {
@@ -14,11 +14,13 @@ export const ZONE_TO_INDEX: Record<ZoneId, number> = {
   armory: 1,
   corridor: 2,
   generator: 3,
+  reactor_yard: 4,
+  containment_lab: 5,
 };
 
 /**
- * 38 collision-verified strategic walkable waypoints covering every room, pillar loop,
- * interactable stand point, and doorway in DEAD SECTOR // BUNKER 04.
+ * 58 collision-verified strategic walkable waypoints covering all 6 bunker sectors,
+ * pillar/chopper training loops, station approaches, and 6 blast doors in BUNKER 04.
  * Shared 1:1 with `gpu_trainer/env_cuda.py` via `gpu_trainer/export_map_json.mjs`.
  */
 export const BUNKER_NAV_NODES: readonly BunkerNavNode[] = [
@@ -30,17 +32,17 @@ export const BUNKER_NAV_NODES: readonly BunkerNavNode[] = [
   { id: 4, x: -9.0, z: 5.0, zone: 'courtyard' }, // NW (Quick Revive)
   { id: 5, x: 0.0, z: 19.5, zone: 'courtyard' }, // South mid
   { id: 6, x: -9.0, z: 18.5, zone: 'courtyard' }, // SW corner loop
-  { id: 7, x: 9.0, z: 18.5, zone: 'courtyard' }, // SE corner loop
+  { id: 7, x: 8.5, z: 16.5, zone: 'courtyard' }, // SE loop & Armor Bench approach
 
   // West Armory (8..15)
   { id: 8, x: -15.0, z: 10.0, zone: 'armory' }, // SE door landing (Door 0)
   { id: 9, x: -15.0, z: 4.0, zone: 'armory' }, // East mid (MP40)
   { id: 10, x: -15.0, z: -6.0, zone: 'armory' }, // NE door approach (Door 2)
-  { id: 11, x: -23.0, z: 4.0, zone: 'armory' }, // West mid (Stakeout)
-  { id: 12, x: -23.0, z: -5.0, zone: 'armory' }, // NW loop
-  { id: 13, x: -19.0, z: -6.8, zone: 'armory' }, // North (Speed Cola)
-  { id: 14, x: -19.0, z: 14.5, zone: 'armory' }, // South (Mystery Box)
-  { id: 15, x: -23.0, z: 12.5, zone: 'armory' }, // SW loop
+  { id: 11, x: -23.0, z: 3.0, zone: 'armory' }, // West door approach (Door 5 -> Lab)
+  { id: 12, x: -23.0, z: -5.0, zone: 'armory' }, // NW loop (Stakeout)
+  { id: 13, x: -19.5, z: -6.8, zone: 'armory' }, // North (Speed Cola)
+  { id: 14, x: -17.0, z: 14.5, zone: 'armory' }, // South (Mystery Box)
+  { id: 15, x: -23.0, z: 13.0, zone: 'armory' }, // SW loop & Vent A approach
 
   // East Mess Hall / Corridor (16..23)
   { id: 16, x: 15.0, z: 10.0, zone: 'corridor' }, // SW door landing (Door 1)
@@ -56,29 +58,59 @@ export const BUNKER_NAV_NODES: readonly BunkerNavNode[] = [
   { id: 24, x: -9.0, z: -6.0, zone: 'generator' }, // West door landing (Door 2)
   { id: 25, x: 9.0, z: -6.0, zone: 'generator' }, // East door landing (Door 3)
   { id: 26, x: -6.0, z: -10.0, zone: 'generator' }, // West Tesla loop
-  { id: 27, x: 6.0, z: -10.0, zone: 'generator' }, // East Tesla loop
+  { id: 27, x: 6.0, z: -12.0, zone: 'generator' }, // East Tesla loop & Power Switch
   { id: 28, x: 0.0, z: -4.5, zone: 'generator' }, // South center
   { id: 29, x: 0.0, z: -16.5, zone: 'generator' }, // North center
-  { id: 30, x: -7.5, z: -20.5, zone: 'generator' }, // NW (Juggernog)
-  { id: 31, x: 6.5, z: -20.5, zone: 'generator' }, // NE (Power Switch)
+  { id: 30, x: -6.4, z: -20.5, zone: 'generator' }, // NW (Juggernog / Vent B)
+  { id: 31, x: 7.5, z: -20.5, zone: 'generator' }, // NE door approach (Door 4 -> Reactor)
   { id: 32, x: 0.0, z: -20.5, zone: 'generator' }, // North PaP approach
   { id: 33, x: 0.0, z: -1.2, zone: 'generator' }, // South Box approach
 
-  // Doorway Pass-Through Nodes (34..37)
-  { id: 34, x: -12.0, z: 10.0, zone: 'door', doorIndex: 0 }, // door_courtyard_armory
-  { id: 35, x: 12.0, z: 10.0, zone: 'door', doorIndex: 1 }, // door_courtyard_corridor
-  { id: 36, x: -12.0, z: -6.0, zone: 'door', doorIndex: 2 }, // door_armory_generator
-  { id: 37, x: 12.0, z: -6.0, zone: 'door', doorIndex: 3 }, // door_corridor_generator
+  // North Reactor Yard (34..43)
+  { id: 34, x: 7.5, z: -26.8, zone: 'reactor_yard' }, // South door landing (Door 4)
+  { id: 35, x: 13.5, z: -28.0, zone: 'reactor_yard' }, // SE (Ammo Cache #2)
+  { id: 36, x: 14.5, z: -35.0, zone: 'reactor_yard' }, // East (PPSh-41 Wall-Buy)
+  { id: 37, x: 14.0, z: -42.5, zone: 'reactor_yard' }, // NE loop
+  { id: 38, x: 0.0, z: -42.0, zone: 'reactor_yard' }, // North (Mystery Box #4)
+  { id: 39, x: -13.0, z: -42.0, zone: 'reactor_yard' }, // NW loop
+  { id: 40, x: -14.2, z: -35.0, zone: 'reactor_yard' }, // West (PhD Slider)
+  { id: 41, x: -13.5, z: -27.5, zone: 'reactor_yard' }, // SW loop & Vent B landing
+  { id: 42, x: -6.0, z: -28.5, zone: 'reactor_yard' }, // South-West runway
+  { id: 43, x: 5.5, z: -35.5, zone: 'reactor_yard' }, // East chopper flank
+
+  // Containment Lab (44..51)
+  { id: 44, x: -29.0, z: 3.0, zone: 'containment_lab' }, // East airlock landing (Door 5)
+  { id: 45, x: -29.5, z: -6.5, zone: 'containment_lab' }, // NE (Ammo Cache #1)
+  { id: 46, x: -33.0, z: -6.5, zone: 'containment_lab' }, // North (Deadshot Daiquiri)
+  { id: 47, x: -37.0, z: -5.5, zone: 'containment_lab' }, // NW loop
+  { id: 48, x: -36.5, z: 4.0, zone: 'containment_lab' }, // West (Armor Bench #1)
+  { id: 49, x: -36.8, z: 13.5, zone: 'containment_lab' }, // SW loop
+  { id: 50, x: -33.0, z: 14.2, zone: 'containment_lab' }, // South (Mule Kick)
+  { id: 51, x: -29.0, z: 14.0, zone: 'containment_lab' }, // SE loop & Vent A landing
+
+  // Doorway Pass-Through Nodes (52..57)
+  { id: 52, x: -12.0, z: 10.0, zone: 'door', doorIndex: 0 }, // door_courtyard_armory
+  { id: 53, x: 12.0, z: 10.0, zone: 'door', doorIndex: 1 }, // door_courtyard_corridor
+  { id: 54, x: -12.0, z: -6.0, zone: 'door', doorIndex: 2 }, // door_armory_generator
+  { id: 55, x: 12.0, z: -6.0, zone: 'door', doorIndex: 3 }, // door_corridor_generator
+  { id: 56, x: 7.5, z: -24.0, zone: 'door', doorIndex: 4 }, // door_generator_reactor
+  { id: 57, x: -26.0, z: 3.0, zone: 'door', doorIndex: 5 }, // door_armory_lab
 ];
 
-export const NUM_NAV_NODES = BUNKER_NAV_NODES.length; // 38
+export const NUM_NAV_NODES = BUNKER_NAV_NODES.length; // 58
+export const NUM_DOORS = MAP_DATA.doors.length; // 6
+export const DOOR_NODE_BASE = 52;
+export const DOOR_MASK_COUNT = 1 << NUM_DOORS; // 64
+export const DOOR_MASK_BITS = DOOR_MASK_COUNT - 1; // 0x3f
 
-/** Approach nodes on each side [sideA, sideB] of doors 0..3 matching MAP_DATA.doors order */
+/** Approach nodes on each side [sideA, sideB] of doors 0..5 matching MAP_DATA.doors order */
 export const DOOR_APPROACH_NODES: ReadonlyArray<readonly [number, number]> = [
   [2, 8], // Door 0: courtyard <-> armory
   [3, 16], // Door 1: courtyard <-> corridor
   [10, 24], // Door 2: armory <-> generator
   [18, 25], // Door 3: corridor <-> generator
+  [31, 34], // Door 4: generator <-> reactor_yard
+  [11, 44], // Door 5: armory <-> containment_lab
 ];
 
 export const ZONE_NODE_INDICES: Record<ZoneId, readonly number[]> = {
@@ -86,6 +118,8 @@ export const ZONE_NODE_INDICES: Record<ZoneId, readonly number[]> = {
   armory: [8, 9, 10, 11, 12, 13, 14, 15],
   corridor: [16, 17, 18, 19, 20, 21, 22, 23],
   generator: [24, 25, 26, 27, 28, 29, 30, 31, 32, 33],
+  reactor_yard: [34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+  containment_lab: [44, 45, 46, 47, 48, 49, 50, 51],
 };
 
 function makeRotatedAABB2D(
@@ -131,6 +165,12 @@ function buildStaticWalkBoxes(): AABB[] {
   for (const pad of MAP_DATA.mysteryBoxPads) {
     boxes.push(makeRotatedAABB2D(pad.x, pad.z, 2.35, 0.95, 1.05, pad.rotationY));
   }
+  for (const bench of MAP_DATA.armorBenches) {
+    boxes.push(makeRotatedAABB2D(bench.x, bench.z, 1.45, 1.55, 0.95, bench.rotationY));
+  }
+  for (const cache of MAP_DATA.ammoCaches) {
+    boxes.push(makeRotatedAABB2D(cache.x, cache.z, 1.35, 0.9, 0.85, cache.rotationY));
+  }
   boxes.push(
     makeRotatedAABB2D(
       MAP_DATA.powerSwitch.x,
@@ -152,7 +192,7 @@ function buildStaticWalkBoxes(): AABB[] {
     )
   );
   for (const ld of MAP_DATA.lights) {
-    if (ld.mode === 'fire') {
+    if (ld.mode === 'fire' && ld.zone === 'courtyard') {
       boxes.push({
         minX: ld.x - 0.38,
         maxX: ld.x + 0.38,
@@ -248,7 +288,7 @@ const INF_DIST = 1e6;
 let CACHED_TABLES: BunkerNavTables | null = null;
 
 /**
- * Computes (once) exact Floyd-Warshall shortest paths across all 16 door-mask combinations.
+ * Computes (once) exact Floyd-Warshall shortest paths across all 64 door-mask combinations.
  * Identical graph is exported into `gpu_trainer/map_export.json` for 1:1 GPU parity.
  */
 export function getBunkerNavTables(): BunkerNavTables {
@@ -257,7 +297,7 @@ export function getBunkerNavTables(): BunkerNavTables {
   const N = NUM_NAV_NODES;
   const staticBoxes = buildStaticWalkBoxes();
 
-  // Precompute static intra-room undirected edges (same zone, <= 12.5m, padded LOS clear)
+  // Precompute static intra-room undirected edges (same zone, <= 14.5m, padded LOS clear)
   const staticEdges: Array<[number, number, number]> = [];
   for (let i = 0; i < N; i++) {
     const a = BUNKER_NAV_NODES[i];
@@ -266,16 +306,16 @@ export function getBunkerNavTables(): BunkerNavTables {
       const b = BUNKER_NAV_NODES[j];
       if (b.zone !== a.zone) continue;
       const d = Math.hypot(b.x - a.x, b.z - a.z);
-      if (d <= 12.5 && hasWalkSegmentClear(a.x, a.z, b.x, b.z, staticBoxes, 0.36)) {
+      if (d <= 14.5 && hasWalkSegmentClear(a.x, a.z, b.x, b.z, staticBoxes, 0.36)) {
         staticEdges.push([i, j, d]);
       }
     }
   }
 
-  const nextHopAll: Int16Array[] = new Array(16);
-  const distAll: Float32Array[] = new Array(16);
+  const nextHopAll: Int16Array[] = new Array(DOOR_MASK_COUNT);
+  const distAll: Float32Array[] = new Array(DOOR_MASK_COUNT);
 
-  for (let mask = 0; mask < 16; mask++) {
+  for (let mask = 0; mask < DOOR_MASK_COUNT; mask++) {
     const dist = new Float32Array(N * N);
     const next = new Int16Array(N * N);
     dist.fill(INF_DIST);
@@ -303,9 +343,9 @@ export function getBunkerNavTables(): BunkerNavTables {
     }
 
     // Add doorway links for currently OPEN doors in this mask
-    for (let dIdx = 0; dIdx < 4; dIdx++) {
+    for (let dIdx = 0; dIdx < NUM_DOORS; dIdx++) {
       if ((mask & (1 << dIdx)) === 0) continue;
-      const doorNodeId = 34 + dIdx;
+      const doorNodeId = DOOR_NODE_BASE + dIdx;
       const [sideA, sideB] = DOOR_APPROACH_NODES[dIdx];
       const dn = BUNKER_NAV_NODES[doorNodeId];
       const na = BUNKER_NAV_NODES[sideA];
@@ -368,9 +408,7 @@ export interface RoutedWaypointResult {
 
 /**
  * Computes the immediate next walkable waypoint `(wpX, wpZ)` and total nav-graph path distance
- * from `(px, pz)` to target `(tx, tz)` given open `doorMask` (4-bit mask matching MAP_DATA.doors).
- *
- * Strictly matched 1:1 in `gpu_trainer/env_cuda.py`.
+ * from `(px, pz)` to target `(tx, tz)` given open `doorMask` (6-bit mask matching MAP_DATA.doors).
  */
 export function routeToTarget(
   px: number,
@@ -386,9 +424,8 @@ export function routeToTarget(
   const pZone = getZoneAt(px, pz);
   const directDist = Math.hypot(tx - px, tz - pz);
 
-  // Determine goal nav node
   const tables = getBunkerNavTables();
-  const mask = doorMask & 0xf;
+  const mask = doorMask & DOOR_MASK_BITS;
   const distTbl = tables.dist[mask];
   const nextTbl = tables.nextHop[mask];
   const N = NUM_NAV_NODES;
@@ -398,7 +435,7 @@ export function routeToTarget(
   let goalNode: number;
   let sameZone = false;
 
-  if (targetDoorIndex !== undefined && targetDoorIndex >= 0 && targetDoorIndex < 4) {
+  if (targetDoorIndex !== undefined && targetDoorIndex >= 0 && targetDoorIndex < NUM_DOORS) {
     const [sideA, sideB] = DOOR_APPROACH_NODES[targetDoorIndex];
     const dA = distTbl[startNode * N + sideA];
     const dB = distTbl[startNode * N + sideB];
@@ -411,7 +448,6 @@ export function routeToTarget(
     goalNode = nearestNodeInZone(tx, tz, tZone);
   }
 
-  // If already in the same room and close to target (or already at goalNode), steer straight to target!
   if (sameZone && (directDist <= 6.5 || startNode === goalNode)) {
     res.wpX = tx;
     res.wpZ = tz;
@@ -421,7 +457,6 @@ export function routeToTarget(
 
   const graphDist = distTbl[startNode * N + goalNode];
   if (graphDist >= INF_DIST * 0.5) {
-    // Unreachable (should not happen for valid unlocked objectives) — fallback to direct vector
     res.wpX = tx;
     res.wpZ = tz;
     res.routedDist = directDist;
@@ -432,7 +467,6 @@ export function routeToTarget(
   const sNode = BUNKER_NAV_NODES[startNode];
   const dToStart = Math.hypot(sNode.x - px, sNode.z - pz);
 
-  // Pick next waypoint: if close to startNode (<= 2.2m) or already past it toward hop1, advance to hop1!
   let chosenId = startNode;
   if (hop1 >= 0 && hop1 !== startNode) {
     const hNode = BUNKER_NAV_NODES[hop1];
@@ -475,7 +509,7 @@ export function serializeNavGraphForExport(): {
   const nextHop: number[][][] = [];
   const dist: number[][][] = [];
 
-  for (let mask = 0; mask < 16; mask++) {
+  for (let mask = 0; mask < DOOR_MASK_COUNT; mask++) {
     const nh2d: number[][] = [];
     const d2d: number[][] = [];
     for (let i = 0; i < N; i++) {
@@ -508,6 +542,8 @@ export function serializeNavGraphForExport(): {
       [...ZONE_NODE_INDICES.armory],
       [...ZONE_NODE_INDICES.corridor],
       [...ZONE_NODE_INDICES.generator],
+      [...ZONE_NODE_INDICES.reactor_yard],
+      [...ZONE_NODE_INDICES.containment_lab],
     ],
     nextHop,
     dist,

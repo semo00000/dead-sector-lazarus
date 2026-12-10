@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type {
   AABB,
+  AmmoCacheDef,
+  ArmorBenchDef,
   BarrierWindowDef,
   BarrierWindowRuntime,
   DoorDef,
@@ -17,10 +19,15 @@ import type {
   WeaponId,
 } from '../types';
 import {
+  PERK_FALLBACK_SIGNS,
   createDoorSignTexture,
+  createHazardStripeTexture,
+  createHelipadMarkTexture,
+  createPerkFallbackSignTexture,
   createPerkSignTexture,
   createSignTexture,
   createTextureLibrary,
+  createVentSignTexture,
   createWallChalkTexture,
   type TextureLibrary,
 } from './textures';
@@ -29,10 +36,31 @@ import {
   type LoadedAssets,
 } from './AssetLoader';
 
+type ExtendedLoadedTextures = LoadedAssets['textures'] & {
+  labTile?: THREE.Texture;
+  helipadAsphalt?: THREE.Texture;
+};
+
+type ExtendedLoadedProps = LoadedAssets['props'] & {
+  armor_bench?: THREE.Group;
+  ammo_crate?: THREE.Group;
+  crashed_heli?: THREE.Group;
+};
+
+export interface VentGrateRuntime {
+  id: string;
+  linkedDoorId: string;
+  shutter: THREE.Group;
+  openHeight: number;
+  collider: AABB;
+  statusLedMat: THREE.MeshStandardMaterial;
+}
+
 export interface BuiltMap {
   group: THREE.Group;
   staticColliders: AABB[];
   doors: DoorRuntime[];
+  ventGrates: VentGrateRuntime[];
   barriers: BarrierWindowRuntime[];
   perkMeshes: Map<
     PerkId,
@@ -62,6 +90,15 @@ export interface BuiltMap {
     slotMount: THREE.Group;
     glowMat: THREE.MeshStandardMaterial;
   };
+  armorBenches: Array<{
+    def: ArmorBenchDef;
+    group: THREE.Group;
+    light: THREE.PointLight;
+  }>;
+  ammoCaches: Array<{
+    def: AmmoCacheDef;
+    group: THREE.Group;
+  }>;
   wallBuyMeshes: Map<string, THREE.Group>;
   dynamicLights: Array<{
     light: THREE.PointLight;
@@ -82,10 +119,12 @@ interface VirtualLightEntry {
 interface MapAnimData {
   scene: THREE.Scene;
   flames: Array<{ mesh: THREE.Mesh; baseScaleY: number; phase: number }>;
-  embers: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; phase: number }>;
+  embers: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }>;
   fluorescentMats: THREE.MeshStandardMaterial[];
   emergencyMats: THREE.MeshStandardMaterial[];
   perkBeaconMats: Array<{ perkId: PerkId; mat: THREE.MeshStandardMaterial }>;
+  labVatMats: THREE.MeshStandardMaterial[];
+  labSpecimens: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }>;
   teslaRings: THREE.Object3D[];
   teslaCoreMat: THREE.MeshStandardMaterial | null;
   papGears: THREE.Object3D[];
@@ -136,48 +175,51 @@ interface PerkVisualSpec {
 
 const PERK_VISUALS: Record<PerkId, PerkVisualSpec> = {
   quick_revive: {
-    title: 'QUICK REVIVE',
-    subtitle: 'SELF-REVIVE // 500',
+    ...PERK_FALLBACK_SIGNS.quick_revive,
     bodyHex: 0x1a5c8a,
-    bgHex: '#0d4e78',
-    accentHex: '#46dcff',
     glowHex: 0x3edaff,
     requiresPower: false,
   },
   juggernog: {
-    title: 'JUGGERNOG',
-    subtitle: 'MAX HEALTH // 2500',
+    ...PERK_FALLBACK_SIGNS.juggernog,
     bodyHex: 0x8f1c22,
-    bgHex: '#7d1118',
-    accentHex: '#ff4949',
     glowHex: 0xff3b3b,
     requiresPower: true,
   },
   speed_cola: {
-    title: 'SPEED COLA',
-    subtitle: '2X RELOAD // 3000',
+    ...PERK_FALLBACK_SIGNS.speed_cola,
     bodyHex: 0x176e39,
-    bgHex: '#0e5c2c',
-    accentHex: '#3dff88',
     glowHex: 0x34ff7d,
     requiresPower: true,
   },
   double_tap: {
-    title: 'DOUBLE TAP II',
-    subtitle: '2X FIRE & DMG // 2000',
+    ...PERK_FALLBACK_SIGNS.double_tap,
     bodyHex: 0x9c5b10,
-    bgHex: '#804507',
-    accentHex: '#ffc13b',
     glowHex: 0xffb733,
     requiresPower: true,
   },
   stamin_up: {
-    title: 'STAMIN-UP',
-    subtitle: 'SPRINT BOOST // 2000',
+    ...PERK_FALLBACK_SIGNS.stamin_up,
     bodyHex: 0xa67c0e,
-    bgHex: '#8a6206',
-    accentHex: '#ffe64d',
     glowHex: 0xffe042,
+    requiresPower: true,
+  },
+  phd_slider: {
+    ...PERK_FALLBACK_SIGNS.phd_slider,
+    bodyHex: 0x6b21a8,
+    glowHex: 0xc084fc,
+    requiresPower: true,
+  },
+  deadshot: {
+    ...PERK_FALLBACK_SIGNS.deadshot,
+    bodyHex: 0x9a3412,
+    glowHex: 0xf97316,
+    requiresPower: true,
+  },
+  mule_kick: {
+    ...PERK_FALLBACK_SIGNS.mule_kick,
+    bodyHex: 0x065f46,
+    glowHex: 0x10b981,
     requiresPower: true,
   },
 };
@@ -190,15 +232,20 @@ const WEAPON_DISPLAY_NAMES: Record<WeaponId, string> = {
   stakeout: 'STAKEOUT',
   ak74u: 'AK-74u',
   stg44: 'STG-44',
+  ppsh41: 'PPSH-41',
   rpk: 'RPK',
+  mg42: 'MG42',
   galil: 'GALIL',
   l96a1: 'L96A1',
   raygun: 'RAY GUN',
+  raygun_mk2: 'RAY GUN MK II',
   thundergun: 'THUNDERGUN',
+  wunderwaffe: 'WUNDERWAFFE DG-2',
 };
 
 const POINT_LIGHT_DECAY = 1.35;
 const CEILING_Y = 4.6;
+const VENT_CLEARANCE_H = 1.45;
 
 /** Creates a BoxGeometry with world-proportional UVs so shared textures never stretch. */
 function makeTiledBoxGeometry(
@@ -499,14 +546,753 @@ function buildBurningBarrel(
   });
   for (let i = 0; i < 6; i++) {
     const spark = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.035), emberMat);
-    const bx = (Math.cos(i * 1.9) * 0.16);
-    const bz = (Math.sin(i * 2.3) * 0.16);
+    const bx = Math.cos(i * 1.9) * 0.16;
+    const bz = Math.sin(i * 2.3) * 0.16;
     spark.position.set(bx, 1.1 + i * 0.22, bz);
     g.add(spark);
-    anim.embers.push({ mesh: spark, baseX: bx, baseZ: bz, phase: i * 1.05 + x });
+    anim.embers.push({ mesh: spark, baseX: bx, baseY: 1.0, baseZ: bz, phase: i * 1.05 + x });
   }
 
   return g;
+}
+
+function buildCrashedHeli(
+  wall: WallDef,
+  metalMat: THREE.MeshLambertMaterial
+): THREE.Group {
+  const root = new THREE.Group();
+  root.name = 'ProceduralCrashedHeli';
+  root.position.set(wall.x, 0, wall.z);
+
+  // Tilted crashed-hull pivot resting cleanly inside the 6.2m x 2.5m x 2.8m collider
+  const wreck = new THREE.Group();
+  wreck.position.set(0, 0.08, 0);
+  wreck.rotation.z = -0.11;
+  wreck.rotation.y = 0.07;
+  root.add(wreck);
+
+  const hullMat = metalMat.clone();
+  hullMat.color.setHex(0x414b3c); // Weathered military olive-drab steel
+  const scorchedMat = new THREE.MeshLambertMaterial({ color: 0x1e2226 });
+  const darkMetal = new THREE.MeshStandardMaterial({
+    color: 0x262c32,
+    roughness: 0.52,
+    metalness: 0.72,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x101c26,
+    emissive: 0x183448,
+    emissiveIntensity: 0.35,
+    roughness: 0.18,
+    metalness: 0.45,
+  });
+  const accentMat = new THREE.MeshLambertMaterial({ color: 0xc29328 });
+
+  // Main armored troop cabin fuselage
+  const cabin = new THREE.Mesh(makeTiledBoxGeometry(3.4, 1.55, 1.95, 1.8), hullMat);
+  cabin.position.set(0.35, 1.05, 0);
+  cabin.castShadow = true;
+  cabin.receiveShadow = true;
+  wreck.add(cabin);
+
+  // Tapered armored nose & shattered cockpit canopy (+X forward)
+  const noseLower = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.85, 1.72), hullMat);
+  noseLower.position.set(2.42, 0.74, 0);
+  noseLower.rotation.z = -0.18;
+  wreck.add(noseLower);
+
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.76, 1.62), glassMat);
+  canopy.position.set(2.26, 1.38, 0);
+  canopy.rotation.z = -0.46;
+  wreck.add(canopy);
+
+  // Recessed side cargo bay openings on both flanks
+  for (const sz of [-1, 1]) {
+    const doorway = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.05, 0.08), scorchedMat);
+    doorway.position.set(0.3, 1.0, sz * 0.96);
+    wreck.add(doorway);
+
+    // Military hazard rescue stripe along flank
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.12, 0.04), accentMat);
+    stripe.position.set(0.35, 0.48, sz * 0.99);
+    wreck.add(stripe);
+  }
+
+  // Bent tubular landing skids embedded into tarmac
+  for (const sz of [-0.95, 0.95]) {
+    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.6, 8), darkMetal);
+    skid.rotation.z = Math.PI / 2;
+    skid.position.set(0.55, 0.14, sz);
+    wreck.add(skid);
+
+    for (const sx of [-0.4, 1.4]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.45, 8), darkMetal);
+      strut.position.set(sx, 0.34, sz * 0.82);
+      strut.rotation.x = sz > 0 ? -0.35 : 0.35;
+      wreck.add(strut);
+    }
+  }
+
+  // Swept tail boom (-X) & vertical tail stabilizer fin
+  const tailBoom = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.56, 0.62), hullMat);
+  tailBoom.position.set(-1.95, 1.32, 0);
+  tailBoom.rotation.z = 0.08;
+  wreck.add(tailBoom);
+
+  const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.25, 0.18), hullMat);
+  tailFin.position.set(-2.95, 1.85, 0);
+  tailFin.rotation.z = 0.28;
+  wreck.add(tailFin);
+
+  const tailRotorHub = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.24, 10), darkMetal);
+  tailRotorHub.rotation.x = Math.PI / 2;
+  tailRotorHub.position.set(-2.98, 2.28, 0.16);
+  wreck.add(tailRotorHub);
+
+  for (let b = 0; b < 2; b++) {
+    const tBlade = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.88, 0.03), scorchedMat);
+    tBlade.position.set(-2.98, 2.28, 0.24);
+    tBlade.rotation.z = b * (Math.PI / 2) + 0.4;
+    wreck.add(tBlade);
+  }
+
+  // Top turbine engine cowling, exhaust ports & sheared 3-blade main rotor
+  const turbine = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.48, 1.15), scorchedMat);
+  turbine.position.set(0.45, 1.98, 0);
+  wreck.add(turbine);
+
+  const rotorMast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.42, 10), darkMetal);
+  rotorMast.position.set(0.55, 2.34, 0);
+  wreck.add(rotorMast);
+
+  const rotorAngles = [0.25, 2.35, -1.7];
+  const bladeLengths = [2.65, 2.35, 1.55]; // One blade snapped short on impact
+  for (let i = 0; i < 3; i++) {
+    const bladePivot = new THREE.Group();
+    bladePivot.position.set(0.55, 2.48, 0);
+    bladePivot.rotation.y = rotorAngles[i];
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(bladeLengths[i], 0.04, 0.22),
+      darkMetal
+    );
+    blade.position.set(bladeLengths[i] * 0.5, -0.06, 0);
+    blade.rotation.z = -0.14 - i * 0.05;
+    bladePivot.add(blade);
+    wreck.add(bladePivot);
+  }
+
+  return root;
+}
+
+/** Persistent flickering engine fire & ember glow mounted at the Crashed Extraction Chopper. */
+function buildCrashedHeliFire(wall: WallDef, anim: MapAnimData): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'CrashedHeliFire';
+  g.position.set(wall.x + 0.35, 0, wall.z);
+
+  const emberCore = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.55, 0.68, 0.14, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff5212 })
+  );
+  emberCore.position.set(0, 1.98, 0);
+  g.add(emberCore);
+
+  const flameSpecs = [
+    { r: 0.48, h: 1.15, color: 0xff4508, opacity: 0.68, x: 0, y: 2.42, z: 0, phase: 0.7 },
+    { r: 0.34, h: 0.88, color: 0xff8c1a, opacity: 0.82, x: 0.12, y: 2.35, z: -0.08, phase: 2.2 },
+    { r: 0.22, h: 0.62, color: 0xffe066, opacity: 0.9, x: -0.08, y: 2.26, z: 0.06, phase: 3.8 },
+  ];
+  for (const fc of flameSpecs) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: fc.color,
+      transparent: true,
+      opacity: fc.opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(fc.r, fc.h, 7), mat);
+    cone.position.set(fc.x, fc.y, fc.z);
+    g.add(cone);
+    anim.flames.push({ mesh: cone, baseScaleY: 1, phase: fc.phase });
+  }
+
+  const emberMat = new THREE.MeshBasicMaterial({
+    color: 0xffbc3b,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 8; i++) {
+    const spark = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.045), emberMat);
+    const bx = Math.cos(i * 1.6) * 0.38;
+    const bz = Math.sin(i * 2.1) * 0.32;
+    spark.position.set(bx, 2.0 + i * 0.22, bz);
+    g.add(spark);
+    anim.embers.push({
+      mesh: spark,
+      baseX: bx,
+      baseY: 2.0,
+      baseZ: bz,
+      phase: i * 0.78 + 4.1,
+    });
+  }
+
+  return g;
+}
+
+/** Glowing Element-115 Specimen Containment Tank for Containment Lab vats. */
+function buildLabSpecimenTank(
+  wall: WallDef,
+  metalMat: THREE.MeshLambertMaterial,
+  anim: MapAnimData,
+  variant: 'cyan' | 'emerald'
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = `Element115Tank_${wall.id}`;
+  g.position.set(wall.x, 0, wall.z);
+
+  const darkSteel = new THREE.MeshStandardMaterial({
+    color: 0x222a30,
+    roughness: 0.45,
+    metalness: 0.78,
+  });
+  const fluidHex = variant === 'cyan' ? 0x16e4ff : 0x22f598;
+  const glassTint = variant === 'cyan' ? 0x7ceeff : 0x7cffc4;
+
+  const fluidMat = new THREE.MeshStandardMaterial({
+    color: fluidHex,
+    emissive: fluidHex,
+    emissiveIntensity: 0.42,
+    transparent: true,
+    opacity: 0.56,
+    roughness: 0.15,
+    metalness: 0.08,
+  });
+  anim.labVatMats.push(fluidMat);
+
+  // Heavy octagonal base pedestal
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.88, 0.56, 8), darkSteel);
+  base.position.y = 0.28;
+  base.receiveShadow = true;
+  g.add(base);
+
+  const collarLow = new THREE.Mesh(new THREE.CylinderGeometry(0.74, 0.78, 0.16, 16), metalMat);
+  collarLow.position.y = 0.64;
+  g.add(collarLow);
+
+  // Ceiling manifold housing
+  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.78, 0.64, 8), darkSteel);
+  crown.position.y = CEILING_Y - 0.32;
+  g.add(crown);
+
+  // Inner luminous Element-115 containment fluid column
+  const fluidH = CEILING_Y - 1.38;
+  const fluidCol = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.54, 0.54, fluidH, 16),
+    fluidMat
+  );
+  fluidCol.position.y = 0.72 + fluidH * 0.5;
+  g.add(fluidCol);
+
+  // Outer reinforced glass cylinder
+  const glassShell = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.68, 0.68, fluidH + 0.06, 16, 1, true),
+    new THREE.MeshStandardMaterial({
+      color: glassTint,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.1,
+      metalness: 0.22,
+      side: THREE.DoubleSide,
+    })
+  );
+  glassShell.position.y = 0.72 + fluidH * 0.5;
+  g.add(glassShell);
+
+  // Suspended Element-115 crystal / biological specimen silhouette floating inside the fluid
+  const specimenPivot = new THREE.Group();
+  const specimenBaseY = 2.25;
+  specimenPivot.position.y = specimenBaseY;
+
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: 0x0b161a,
+    emissive: fluidHex,
+    emissiveIntensity: 0.75,
+    roughness: 0.3,
+    metalness: 0.45,
+  });
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), coreMat);
+  crystal.scale.set(0.85, 1.85, 0.85);
+  specimenPivot.add(crystal);
+
+  for (const ry of [-0.48, 0.48]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.035, 6, 16), darkSteel);
+    ring.rotation.x = Math.PI / 2 + (ry > 0 ? 0.25 : -0.25);
+    ring.position.y = ry;
+    specimenPivot.add(ring);
+  }
+  g.add(specimenPivot);
+  anim.labSpecimens.push({
+    mesh: specimenPivot,
+    baseY: specimenBaseY,
+    phase: variant === 'cyan' ? 0.4 : 2.9,
+  });
+
+  // 4 external steel protective cage struts + clamping rings
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2 + Math.PI / 4;
+    const strut = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, CEILING_Y - 0.5, 0.11),
+      darkSteel
+    );
+    strut.position.set(Math.cos(ang) * 0.74, CEILING_Y * 0.5, Math.sin(ang) * 0.74);
+    g.add(strut);
+  }
+  for (const cy of [1.55, 2.55, 3.55]) {
+    const clamp = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.04, 6, 20), darkSteel);
+    clamp.rotation.x = Math.PI / 2;
+    clamp.position.y = cy;
+    g.add(clamp);
+  }
+
+  return g;
+}
+
+/** High perimeter steel floodlight tower illuminating open-sky North Reactor Yard. */
+function buildFloodlightTower(
+  x: number,
+  z: number,
+  targetX: number,
+  targetZ: number,
+  girderMat: THREE.MeshLambertMaterial,
+  anim: MapAnimData
+): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = Math.atan2(targetX - x, targetZ - z);
+
+  const mastH = 7.2;
+  const mast = new THREE.Mesh(new THREE.BoxGeometry(0.24, mastH, 0.24), girderMat);
+  mast.position.y = mastH / 2;
+  g.add(mast);
+
+  // Heavy base anchor plate
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.35, 0.62), girderMat);
+  foot.position.y = 0.175;
+  g.add(foot);
+
+  // Crossbar housing at top of tower
+  const crossbar = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.16, 0.2), girderMat);
+  crossbar.position.set(0, mastH, 0.12);
+  g.add(crossbar);
+
+  const lampMat = new THREE.MeshStandardMaterial({
+    color: 0xdff2ff,
+    emissive: 0xcbe8ff,
+    emissiveIntensity: 0.22,
+    roughness: 0.2,
+  });
+  anim.fluorescentMats.push(lampMat);
+
+  for (const lx of [-0.42, 0.42]) {
+    const head = new THREE.Group();
+    head.position.set(lx, mastH - 0.04, 0.24);
+    head.rotation.x = 0.46; // Angled downward into the yard
+
+    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.22), girderMat);
+    head.add(shroud);
+
+    const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.22), lampMat);
+    lens.position.z = 0.115;
+    head.add(lens);
+    g.add(head);
+  }
+
+  return g;
+}
+
+interface CrouchVentConfig {
+  id: string;
+  linkedDoorId: string;
+  x: number;
+  z: number;
+  width: number;
+  thickness: number;
+  orientation: 'x' | 'z'; // axis the vent width spans along
+}
+
+/**
+ * Builds a crouch-only maintenance vent (1.45m clearance) with steel duct framing,
+ * hazard chevron stripes, DUCK / SLIDE stencil plates, and a door-linked security grate.
+ */
+function buildCrouchVent(
+  cfg: CrouchVentConfig,
+  metalMat: THREE.MeshLambertMaterial,
+  hazardTex: THREE.CanvasTexture,
+  ventSignTex: THREE.CanvasTexture,
+  parentGroup: THREE.Group
+): VentGrateRuntime {
+  const yaw = cfg.orientation === 'z' ? Math.PI / 2 : 0;
+  const span = cfg.width;
+  const thick = cfg.thickness;
+  const h = VENT_CLEARANCE_H;
+
+  const group = new THREE.Group();
+  group.name = `CrouchVent_${cfg.id}`;
+  group.position.set(cfg.x, 0, cfg.z);
+  group.rotation.y = yaw;
+
+  const ductSteelMat = new THREE.MeshLambertMaterial({ color: 0x2a3138 });
+  const hazardMat = new THREE.MeshLambertMaterial({ map: hazardTex });
+  const signMat = new THREE.MeshLambertMaterial({
+    map: ventSignTex,
+    emissive: 0xffffff,
+    emissiveMap: ventSignTex,
+    emissiveIntensity: 0.44,
+  });
+
+  const ductDepth = thick + 0.28;
+
+  // Heavy steel duct side jambs positioned just outside clear opening
+  for (const sx of [-1, 1]) {
+    const jamb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, h + 0.16, ductDepth),
+      ductSteelMat
+    );
+    jamb.position.set(sx * (span / 2 + 0.04), (h + 0.16) / 2, 0);
+    group.add(jamb);
+
+    // Hazard stripe vertical accent strips on both faces of each jamb
+    for (const sz of [-1, 1]) {
+      const sideStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, h - 0.06, 0.03),
+        hazardMat
+      );
+      sideStrip.position.set(sx * (span / 2 + 0.04), h / 2, sz * (ductDepth / 2 + 0.01));
+      group.add(sideStrip);
+    }
+  }
+
+  // Heavy steel top duct lintel above 1.45m opening
+  const topBeam = new THREE.Mesh(
+    new THREE.BoxGeometry(span + 0.26, 0.16, ductDepth + 0.04),
+    ductSteelMat
+  );
+  topBeam.position.set(0, h + 0.08, 0);
+  group.add(topBeam);
+
+  // Hazard stripe band running across the top lintel lip on BOTH sides
+  for (const sz of [-1, 1]) {
+    const topHazard = new THREE.Mesh(
+      makeTiledBoxGeometry(span + 0.16, 0.12, 0.03, 0.75),
+      hazardMat
+    );
+    topHazard.position.set(0, h + 0.08, sz * (ductDepth / 2 + 0.025));
+    group.add(topHazard);
+  }
+
+  // Riveted floor steel threshold plate
+  const threshold = new THREE.Mesh(
+    new THREE.BoxGeometry(span + 0.04, 0.03, ductDepth),
+    ductSteelMat
+  );
+  threshold.position.set(0, 0.015, 0);
+  group.add(threshold);
+
+  // DUCK / SLIDE stencil sign plates mounted on BOTH sides above the vent opening
+  const signGeo = new THREE.PlaneGeometry(1.62, 0.5);
+  for (const sz of [-1, 1]) {
+    const plate = new THREE.Mesh(signGeo, signMat);
+    plate.position.set(0, h + 0.52, sz * (thick / 2 + 0.035));
+    if (sz < 0) plate.rotation.y = Math.PI;
+    group.add(plate);
+  }
+
+  // Lock status indicator LED bar on top lintel (red when sealed, green when unlocked)
+  const statusLedMat = new THREE.MeshStandardMaterial({
+    color: 0xff2b20,
+    emissive: 0xff2b20,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
+  for (const sz of [-1, 1]) {
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.04), statusLedMat);
+    led.position.set(0, h + 0.21, sz * (ductDepth / 2 + 0.01));
+    group.add(led);
+  }
+
+  // Sliding security grate shutter (starts closed at y = 0; rises into header when linked door opens)
+  const shutter = new THREE.Group();
+  shutter.name = `VentShutter_${cfg.id}`;
+  group.add(shutter);
+
+  const grateMat = metalMat.clone();
+  grateMat.color.setHex(0x49525c);
+
+  // Outer shutter frame rails
+  const bottomBar = new THREE.Mesh(
+    makeTiledBoxGeometry(span - 0.04, 0.14, 0.12, 0.65),
+    hazardMat
+  );
+  bottomBar.position.set(0, 0.09, 0);
+  shutter.add(bottomBar);
+
+  const midBar = new THREE.Mesh(new THREE.BoxGeometry(span - 0.04, 0.1, 0.11), ductSteelMat);
+  midBar.position.set(0, h * 0.52, 0);
+  shutter.add(midBar);
+
+  const topRail = new THREE.Mesh(new THREE.BoxGeometry(span - 0.04, 0.1, 0.11), ductSteelMat);
+  topRail.position.set(0, h - 0.06, 0);
+  shutter.add(topRail);
+
+  // Heavy vertical steel security bars (visible grate allowing glimpse into locked sector)
+  const barCount = 7;
+  for (let i = 0; i < barCount; i++) {
+    const bx = -span / 2 + 0.14 + (i * (span - 0.28)) / (barCount - 1);
+    const vBar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.032, h - 0.14, 8),
+      grateMat
+    );
+    vBar.position.set(bx, h / 2, 0);
+    shutter.add(vBar);
+  }
+
+  parentGroup.add(group);
+
+  const halfW = cfg.orientation === 'x' ? span / 2 : thick / 2;
+  const halfD = cfg.orientation === 'x' ? thick / 2 : span / 2;
+  const collider: AABB = {
+    minX: cfg.x - halfW,
+    maxX: cfg.x + halfW,
+    minY: 0,
+    maxY: h,
+    minZ: cfg.z - halfD,
+    maxZ: cfg.z + halfD,
+    tag: `vent_grate_${cfg.id}`,
+    doorId: cfg.linkedDoorId,
+    blocksBullets: true,
+  };
+
+  return {
+    id: cfg.id,
+    linkedDoorId: cfg.linkedDoorId,
+    shutter,
+    openHeight: h - 0.04,
+    collider,
+    statusLedMat,
+  };
+}
+
+/** Builds an Armor & Tactical Bench (armor plates, Monkey Bombs, Ammo Mods) with virtual light. */
+function buildArmorBench(
+  def: ArmorBenchDef,
+  metalMat: THREE.MeshLambertMaterial,
+  anim: MapAnimData,
+  parentGroup: THREE.Group,
+  staticColliders: AABB[]
+): BuiltMap['armorBenches'][number] {
+  const group = new THREE.Group();
+  group.name = `ArmorBench_${def.id}`;
+  group.position.set(def.x, 0, def.z);
+  group.rotation.y = def.rotationY;
+
+  const darkSteel = new THREE.MeshStandardMaterial({
+    color: 0x232a32,
+    roughness: 0.48,
+    metalness: 0.72,
+  });
+  const benchMat = metalMat.clone();
+  benchMat.color.setHex(0x4b5563);
+  const armorPlateMat = new THREE.MeshStandardMaterial({
+    color: 0x1d4ed8,
+    emissive: 0x1e40af,
+    emissiveIntensity: 0.32,
+    roughness: 0.3,
+    metalness: 0.55,
+  });
+  const cyanLedMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+  });
+  const oliveMat = new THREE.MeshLambertMaterial({ color: 0x4b5838 });
+
+  // Heavy steel workbench legs & lower tactical storage shelf
+  for (const lx of [-0.84, 0.84]) {
+    for (const lz of [-0.34, 0.34]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.94, 0.1), darkSteel);
+      leg.position.set(lx, 0.47, lz);
+      group.add(leg);
+    }
+  }
+  const lowerShelf = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.08, 0.72), darkSteel);
+  lowerShelf.position.set(0, 0.24, 0);
+  group.add(lowerShelf);
+
+  // Tabletop slab
+  const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.1, 0.84), benchMat);
+  tableTop.position.set(0, 0.95, 0);
+  tableTop.castShadow = true;
+  tableTop.receiveShadow = true;
+  group.add(tableTop);
+
+  // Rear perforated steel tool pegboard & overhead work-lamp hood
+  const backboard = new THREE.Mesh(new THREE.BoxGeometry(1.86, 1.05, 0.08), darkSteel);
+  backboard.position.set(0, 1.5, -0.36);
+  group.add(backboard);
+
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.54), darkSteel);
+  canopy.position.set(0, 2.02, -0.14);
+  group.add(canopy);
+
+  const ledTube = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.05, 0.08), cyanLedMat);
+  ledTube.position.set(0, 1.94, -0.02);
+  group.add(ledTube);
+
+  // Displayed ceramic ballistic armor vest & spare ceramic plates on benchtop
+  const vestTorso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.5, 0.18), armorPlateMat);
+  vestTorso.position.set(-0.46, 1.24, -0.05);
+  vestTorso.rotation.x = -0.18;
+  group.add(vestTorso);
+
+  for (let p = 0; p < 3; p++) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.36), armorPlateMat);
+    plate.position.set(0.15, 1.02 + p * 0.05, 0.05);
+    plate.rotation.y = p * 0.08;
+    group.add(plate);
+  }
+
+  // Elemental Ammo Mod canister resting on right side of bench
+  const canister = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 0.36, 12),
+    cyanLedMat
+  );
+  canister.position.set(0.64, 1.18, -0.04);
+  group.add(canister);
+
+  // Tactical Monkey Bomb olive supply crate on lower shelf
+  const tacticalCrate = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.34, 0.48), oliveMat);
+  tacticalCrate.position.set(0.32, 0.45, 0);
+  group.add(tacticalCrate);
+
+  // Clean military ARMOR BENCH sign mounted cleanly on canopy fascia
+  const signTex = createSignTexture('ARMOR BENCH', '#0f1d2e', '#38bdf8');
+  const signMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.56, 0.36),
+    new THREE.MeshLambertMaterial({
+      map: signTex,
+      emissive: 0xffffff,
+      emissiveMap: signTex,
+      emissiveIntensity: 0.46,
+    })
+  );
+  signMesh.position.set(0, 2.02, 0.14);
+  group.add(signMesh);
+
+  // Virtual tactical cyan work light (zero extra active scene PointLights!)
+  const light = new THREE.PointLight(0x38bdf8, 10, 11, POINT_LIGHT_DECAY);
+  registerVirtualLight(group, anim, light, 0, 1.78, 0.62);
+
+  parentGroup.add(group);
+  staticColliders.push(
+    makeRotatedAABB(def.x, def.z, 1.92, 2.05, 0.88, def.rotationY, `armor_bench_${def.id}`)
+  );
+
+  return { def, group, light };
+}
+
+/** Builds a military Ammo Cache crate for refilling any equipped weapon's ammo. */
+function buildAmmoCache(
+  def: AmmoCacheDef,
+  metalMat: THREE.MeshLambertMaterial,
+  hazardTex: THREE.CanvasTexture,
+  parentGroup: THREE.Group,
+  staticColliders: AABB[]
+): BuiltMap['ammoCaches'][number] {
+  const group = new THREE.Group();
+  group.name = `AmmoCache_${def.id}`;
+  group.position.set(def.x, 0, def.z);
+  group.rotation.y = def.rotationY;
+
+  const crateSteel = metalMat.clone();
+  crateSteel.color.setHex(0x4b563c); // Olive-drab armored munitions steel
+  const darkIron = new THREE.MeshLambertMaterial({ color: 0x20252b });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a63a,
+    roughness: 0.34,
+    metalness: 0.8,
+  });
+  const hazardMat = new THREE.MeshLambertMaterial({ map: hazardTex });
+
+  // Steel base skids
+  for (const sx of [-0.54, 0.54]) {
+    const skid = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.84), darkIron);
+    skid.position.set(sx, 0.05, 0);
+    group.add(skid);
+  }
+
+  // Main reinforced munitions chest
+  const body = new THREE.Mesh(makeTiledBoxGeometry(1.48, 0.66, 0.82, 1.4), crateSteel);
+  body.position.y = 0.43;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  group.add(body);
+
+  // Heavy hinged armored lid
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.12, 0.88), darkIron);
+  lid.position.y = 0.8;
+  group.add(lid);
+
+  // Front yellow/black hazard trim bar & twin brass locking clasps
+  const hazardStrip = new THREE.Mesh(
+    makeTiledBoxGeometry(1.46, 0.09, 0.04, 0.7),
+    hazardMat
+  );
+  hazardStrip.position.set(0, 0.15, 0.42);
+  group.add(hazardStrip);
+
+  for (const lx of [-0.46, 0.46]) {
+    const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 0.06), brassMat);
+    clasp.position.set(lx, 0.72, 0.43);
+    group.add(clasp);
+  }
+
+  // Stacked portable ammo tins on top of the chest
+  for (const [ax, az, rot] of [
+    [-0.36, -0.06, 0.12],
+    [0.24, 0.04, -0.2],
+  ] as const) {
+    const tin = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.2), darkIron);
+    tin.position.set(ax, 0.97, az);
+    tin.rotation.y = rot;
+    group.add(tin);
+
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.04), brassMat);
+    handle.position.set(ax, 1.1, az);
+    handle.rotation.y = rot;
+    group.add(handle);
+  }
+
+  // Illuminated AMMO CACHE front stencil plate
+  const signTex = createSignTexture('AMMO CACHE', '#1c2216', '#facc15');
+  const signMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.16, 0.34),
+    new THREE.MeshLambertMaterial({
+      map: signTex,
+      emissive: 0xffffff,
+      emissiveMap: signTex,
+      emissiveIntensity: 0.45,
+    })
+  );
+  signMesh.position.set(0, 0.46, 0.425);
+  group.add(signMesh);
+
+  parentGroup.add(group);
+  staticColliders.push(
+    makeRotatedAABB(def.x, def.z, 1.54, 1.05, 0.9, def.rotationY, `ammo_cache_${def.id}`)
+  );
+
+  return { def, group };
 }
 
 function buildDoor(
@@ -1363,7 +2149,7 @@ function buildPackAPunch(
   // Ornate illuminated Pack-a-Punch marquee crown
   const signTex = createPerkSignTexture(
     'PACK-A-PUNCH',
-    `UPGRADE WEAPON // ${def.cost}`,
+    `WEAPON UPGRADE - ${def.cost}`,
     '#0e2240',
     '#4af2ff'
   );
@@ -1455,10 +2241,17 @@ function addWallSign(
   parentGroup.add(mesh);
 }
 
-export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
+export function buildMap(
+  scene: THREE.Scene,
+  mapDef: MapDefinition,
+  assets?: LoadedAssets
+): BuiltMap {
   const textures = createTextureLibrary();
   const softFogTex = createSoftFogTexture();
   const runeTex = createRuneTexture();
+  const hazardTex = createHazardStripeTexture();
+  const ventSignTex = createVentSignTexture('DUCK / SLIDE');
+  const helipadMarkTex = createHelipadMarkTexture();
 
   const group = new THREE.Group();
   group.name = 'DeadSectorMap';
@@ -1483,6 +2276,8 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     fluorescentMats: [],
     emergencyMats: [],
     perkBeaconMats: [],
+    labVatMats: [],
+    labSpecimens: [],
     teslaRings: [],
     teslaCoreMat: null,
     papGears: [],
@@ -1508,40 +2303,54 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     wood: textures.wood,
     crate: textures.crate,
     sandbag: textures.sandbag,
+    labTile: textures.labTile,
+    asphalt: textures.asphalt,
   };
+
+  const extTextures = assets?.textures as ExtendedLoadedTextures | undefined;
 
   // Fast MeshLambertMaterial palette for screen-filling static bunker architecture
   const materials: Record<WallDef['material'], THREE.MeshLambertMaterial> = {
     concrete: new THREE.MeshLambertMaterial({
-      map: textures.concrete,
+      map: extTextures?.concrete ?? textures.concrete,
     }),
     brick: new THREE.MeshLambertMaterial({
-      map: textures.brick,
+      map: extTextures?.brick ?? textures.brick,
     }),
     metal: new THREE.MeshLambertMaterial({
-      map: textures.metal,
+      map: extTextures?.metal ?? textures.metal,
     }),
     wood: new THREE.MeshLambertMaterial({
-      map: textures.wood,
+      map: extTextures?.wood ?? textures.wood,
     }),
     pillar: new THREE.MeshLambertMaterial({
-      map: textures.concrete,
+      map: extTextures?.concrete ?? textures.concrete,
       color: 0xa4acb2,
     }),
     trim: new THREE.MeshLambertMaterial({
-      map: textures.metal,
+      map: extTextures?.metal ?? textures.metal,
       color: 0x6c7580,
     }),
     crate: new THREE.MeshLambertMaterial({
-      map: textures.crate,
+      map: extTextures?.crate ?? textures.crate,
     }),
     sandbag: new THREE.MeshLambertMaterial({
-      map: textures.sandbag,
+      map: extTextures?.sandbag ?? textures.sandbag,
+    }),
+    lab_tile: new THREE.MeshLambertMaterial({
+      map: extTextures?.labTile ?? textures.labTile,
+    }),
+    asphalt: new THREE.MeshLambertMaterial({
+      map: extTextures?.helipadAsphalt ?? textures.asphalt,
     }),
   };
 
   const floorMat = new THREE.MeshLambertMaterial({
-    map: textures.floor,
+    map: extTextures?.floor ?? textures.floor,
+  });
+  const labFloorMat = new THREE.MeshLambertMaterial({
+    map: extTextures?.floor ?? textures.floor,
+    color: 0x8ea6a4, // Sterile-grimy clinical slate tint for Containment Lab
   });
   const ceilingMat = new THREE.MeshLambertMaterial({
     map: textures.ceiling,
@@ -1564,7 +2373,8 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   group.add(skyMoonLight.target);
 
   // =========================================================================
-  // 2. FLOORS & CEILINGS (with Courtyard Shattered Skylight & Moon!)
+  // 2. FLOORS & CEILINGS FOR ALL 6 ZONES
+  //    (Courtyard Shattered Skylight + Open-Sky North Reactor Yard!)
   // =========================================================================
   for (const z of mapDef.zones) {
     const zw = z.maxX - z.minX + 0.6;
@@ -1572,20 +2382,94 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     const cx = (z.minX + z.maxX) / 2;
     const cz = (z.minZ + z.maxZ) / 2;
 
-    const floor = new THREE.Mesh(makeTiledPlaneGeometry(zw, zd, 2.5), floorMat);
+    const zoneFloorMat =
+      z.id === 'reactor_yard'
+        ? materials.asphalt
+        : z.id === 'containment_lab'
+          ? labFloorMat
+          : floorMat;
+    const floorTileSize = z.id === 'reactor_yard' ? 3.2 : 2.5;
+
+    const floor = new THREE.Mesh(
+      makeTiledPlaneGeometry(zw, zd, floorTileSize),
+      zoneFloorMat
+    );
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(cx, 0, cz);
     floor.receiveShadow = true;
     group.add(floor);
 
-    if (z.id !== 'courtyard') {
-      // Solid concrete bunker ceiling for interior wings
+    // Courtyard has its shattered skylight ring; North Reactor Yard is OPEN-SKY (no ceiling slab!)
+    if (z.id !== 'courtyard' && z.id !== 'reactor_yard') {
       const ceil = new THREE.Mesh(makeTiledPlaneGeometry(zw, zd, 2.8), ceilingMat);
       ceil.rotation.x = Math.PI / 2;
       ceil.position.set(cx, CEILING_Y, cz);
       group.add(ceil);
     }
   }
+
+  // North Reactor Yard Helipad tactical H landing circle decal on dark cracked asphalt
+  const helipadDecal = new THREE.Mesh(
+    new THREE.PlaneGeometry(13.5, 13.5),
+    new THREE.MeshBasicMaterial({
+      map: helipadMarkTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    })
+  );
+  helipadDecal.rotation.x = -Math.PI / 2;
+  helipadDecal.position.set(0, 0.015, -35.5);
+  group.add(helipadDecal);
+
+  // High perimeter steel floodlight towers around Open-Sky North Reactor Yard
+  const floodTowers: Array<[number, number]> = [
+    [-17.1, -45.1],
+    [17.1, -45.1],
+    [-17.1, -24.9],
+    [17.1, -24.9],
+  ];
+  for (const [fx, fz] of floodTowers) {
+    group.add(buildFloodlightTower(fx, fz, 0, -35.5, girderMat, anim));
+  }
+
+  // Steel coping trim along North Reactor Yard open-sky perimeter wall tops
+  for (const [cx, cz, cw, cd] of [
+    [0, -46.0, 36.8, 0.72],
+    [-18.0, -35.0, 0.72, 22.6],
+    [18.0, -35.0, 0.72, 22.6],
+  ]) {
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.24, cd), girderMat);
+    coping.position.set(cx, CEILING_Y + 0.12, cz);
+    group.add(coping);
+  }
+
+  // Subtle high night-sky starfield visible above open-sky Reactor Yard & Courtyard skylight (1 draw call)
+  const starCount = 120;
+  const starPositions = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const s1 = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
+    const s2 = Math.sin(i * 93.9898 + 11.713) * 24634.6345;
+    const s3 = Math.sin(i * 45.164 + 63.726) * 19283.1234;
+    const r1 = s1 - Math.floor(s1);
+    const r2 = s2 - Math.floor(s2);
+    const r3 = s3 - Math.floor(s3);
+    starPositions[i * 3] = -42 + r1 * 84;
+    starPositions[i * 3 + 1] = 28 + r2 * 14;
+    starPositions[i * 3 + 2] = -68 + r3 * 102;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  const starMat = new THREE.PointsMaterial({
+    color: 0xcbe0ff,
+    size: 0.35,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.72,
+    fog: false,
+  });
+  group.add(new THREE.Points(starGeo, starMat));
 
   // Courtyard perimeter ceiling ring leaving a dramatic 12m x 12m open skylight (X[-6,6], Z[6,18])
   const skylightBands: Array<[number, number, number, number]> = [
@@ -1634,8 +2518,12 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     group.add(para);
   }
 
-  // Eerie Full Moon & Halo visible above Courtyard Skylight
-  const moonMat = new THREE.MeshBasicMaterial({ color: 0xd6e8ff, fog: false });
+  // Eerie Full Moon & Halo visible above Courtyard Skylight and Open-Sky Reactor Yard
+  const moonMat = new THREE.MeshBasicMaterial({
+    color: 0xd6e8ff,
+    fog: false,
+    side: THREE.DoubleSide,
+  });
   const moonHaloMat = new THREE.MeshBasicMaterial({
     map: softFogTex,
     color: 0x6ea6ff,
@@ -1644,6 +2532,7 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     fog: false,
+    side: THREE.DoubleSide,
   });
   anim.moonMat = moonMat;
   anim.moonHaloMat = moonHaloMat;
@@ -1658,7 +2547,7 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   moonHalo.lookAt(0, 1.65, 12);
   group.add(moonHalo);
 
-  // Exposed structural I-beam ceiling rafters in Armory, Corridor & Generator Hall
+  // Exposed structural I-beam ceiling rafters in Armory, Corridor, Containment Lab & Generator Hall
   for (const rz of [-6, 0, 6, 12]) {
     const beamW = new THREE.Mesh(new THREE.BoxGeometry(13.4, 0.24, 0.28), girderMat);
     beamW.position.set(-19, CEILING_Y - 0.14, rz);
@@ -1667,12 +2556,41 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     const beamE = new THREE.Mesh(new THREE.BoxGeometry(13.4, 0.24, 0.28), girderMat);
     beamE.position.set(19, CEILING_Y - 0.14, rz);
     group.add(beamE);
+
+    const beamLab = new THREE.Mesh(new THREE.BoxGeometry(13.4, 0.22, 0.26), girderMat);
+    beamLab.position.set(-33, CEILING_Y - 0.13, rz);
+    group.add(beamLab);
   }
   for (const rz of [-20, -14, -6, -1]) {
     const beamG = new THREE.Mesh(new THREE.BoxGeometry(23.4, 0.28, 0.32), girderMat);
     beamG.position.set(0, CEILING_Y - 0.16, rz);
     group.add(beamG);
   }
+
+  // Recessed cyan industrial ceiling light fixtures in Containment Lab
+  const addLabCyanFixture = (lx: number, lz: number, len = 2.2) => {
+    const fixture = new THREE.Group();
+    fixture.position.set(lx, CEILING_Y - 0.05, lz);
+
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.08, len + 0.18), girderMat);
+    fixture.add(bezel);
+
+    const cyanMat = new THREE.MeshStandardMaterial({
+      color: 0x67f2ff,
+      emissive: 0x22e8ff,
+      emissiveIntensity: 0.14,
+      roughness: 0.2,
+    });
+    anim.fluorescentMats.push(cyanMat);
+
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, len), cyanMat);
+    panel.position.y = -0.045;
+    fixture.add(panel);
+    group.add(fixture);
+  };
+  addLabCyanFixture(-33.0, -5.8, 2.0);
+  addLabCyanFixture(-33.0, 4.0, 2.4);
+  addLabCyanFixture(-33.0, 13.8, 2.0);
 
   // Heavy braided overhead industrial conduit pipes linking Power Switch -> Tesla Core -> PaP
   const addOverheadPipe = (
@@ -1695,13 +2613,21 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     pipe.rotation.y = -Math.atan2(dz, dx);
     group.add(pipe);
   };
-  addOverheadPipe(6.5, -23.4, 0.0, -10.0, CEILING_Y - 0.32, 0.09);
+  addOverheadPipe(
+    mapDef.powerSwitch.x,
+    mapDef.powerSwitch.z,
+    0.0,
+    -10.0,
+    CEILING_Y - 0.32,
+    0.09
+  );
   addOverheadPipe(0.0, -10.0, 0.0, -22.85, CEILING_Y - 0.32, 0.1);
   addOverheadPipe(-19.0, -9.2, -19.0, 17.0, CEILING_Y - 0.36, 0.07);
   addOverheadPipe(19.0, -9.2, 19.0, 17.0, CEILING_Y - 0.36, 0.07);
+  addOverheadPipe(-33.0, -9.2, -33.0, 17.0, CEILING_Y - 0.36, 0.07);
 
   // =========================================================================
-  // 3. WALLS, PILLARS, COVER, & STATIC COLLIDERS
+  // 3. WALLS, PILLARS, COVER, HERO STRUCTURES & STATIC COLLIDERS
   // =========================================================================
   const staticColliders: AABB[] = [];
 
@@ -1710,6 +2636,13 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
       const tesla = buildTeslaCore(wall, materials.metal, materials.concrete, anim);
       tesla.name = 'ProceduralTeslaCore';
       group.add(tesla);
+    } else if (wall.id === 'ry_heli_hull') {
+      group.add(buildCrashedHeli(wall, materials.metal));
+      group.add(buildCrashedHeliFire(wall, anim));
+    } else if (wall.id === 'lab_vat_n') {
+      group.add(buildLabSpecimenTank(wall, materials.metal, anim, 'cyan'));
+    } else if (wall.id === 'lab_vat_s') {
+      group.add(buildLabSpecimenTank(wall, materials.metal, anim, 'emerald'));
     } else {
       const tileSz =
         wall.material === 'crate' || wall.material === 'sandbag' ? 1.2 : 2.4;
@@ -1746,11 +2679,46 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   }
 
   // =========================================================================
-  // 4. BUYABLE BLAST DOORS
+  // 4. BUYABLE BLAST DOORS & CROUCH-ONLY MAINTENANCE VENTS (DOOR-LINKED)
   // =========================================================================
   const doors: DoorRuntime[] = mapDef.doors.map((d) =>
     buildDoor(d, materials.metal, group)
   );
+
+  const ventConfigs: CrouchVentConfig[] = [
+    // Vent A: West Armory <-> Containment Lab (x = -26, z: [13.5, 15.3])
+    {
+      id: 'vent_armory_lab',
+      linkedDoorId: 'door_armory_lab',
+      x: -26.0,
+      z: 14.4,
+      width: 1.8,
+      thickness: 0.6,
+      orientation: 'z',
+    },
+    // Vent B: Generator Hall <-> North Reactor Yard (z = -24, x: [-11.0, -9.2])
+    {
+      id: 'vent_generator_reactor',
+      linkedDoorId: 'door_generator_reactor',
+      x: -10.1,
+      z: -24.0,
+      width: 1.8,
+      thickness: 0.6,
+      orientation: 'x',
+    },
+  ];
+
+  const ventGrates: VentGrateRuntime[] = ventConfigs.map((cfg) =>
+    buildCrouchVent(cfg, materials.metal, hazardTex, ventSignTex, group)
+  );
+
+  // Attach each vent grate to its governing door so setDoorOpenVisual opens both in sync
+  for (const door of doors) {
+    const linked = ventGrates.filter((vg) => vg.linkedDoorId === door.def.id);
+    if (linked.length > 0) {
+      door.mesh.userData.linkedVentGrates = linked;
+    }
+  }
 
   // =========================================================================
   // 5. BOARDABLE BARRIER WINDOWS + EXTERIOR SPAWN BAYS
@@ -1769,7 +2737,7 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   );
 
   // =========================================================================
-  // 6. PERK-A-COLA MACHINES
+  // 6. PERK-A-COLA MACHINES (ALL 8 PERKS)
   // =========================================================================
   const perkMeshes: BuiltMap['perkMeshes'] = new Map();
   for (const pm of mapDef.perkMachines) {
@@ -1784,7 +2752,7 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   );
 
   // =========================================================================
-  // 8. POWER SWITCH CONSOLE & PACK-A-PUNCH MACHINE
+  // 8. POWER SWITCH CONSOLE, PACK-A-PUNCH, ARMOR BENCHES & AMMO CACHES
   // =========================================================================
   const powerSwitch = buildPowerSwitch(
     mapDef.powerSwitch,
@@ -1798,6 +2766,12 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     anim,
     group,
     staticColliders
+  );
+  const armorBenches = (mapDef.armorBenches ?? []).map((bench) =>
+    buildArmorBench(bench, materials.metal, anim, group, staticColliders)
+  );
+  const ammoCaches = (mapDef.ammoCaches ?? []).map((cache) =>
+    buildAmmoCache(cache, materials.metal, hazardTex, group, staticColliders)
   );
 
   // =========================================================================
@@ -1830,7 +2804,8 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
       phase: i * 1.37 + ld.x * 0.13,
     });
 
-    if (ld.mode === 'fire') {
+    if (ld.mode === 'fire' && ld.zone !== 'reactor_yard') {
+      // Burning oil drums (Reactor Yard's fire light illuminates the Crashed Chopper engine!)
       const barrel = buildBurningBarrel(ld.x, ld.z, materials.metal, anim);
       group.add(barrel);
       staticColliders.push({
@@ -1843,35 +2818,39 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
         tag: `fire_barrel_${i}`,
         blocksBullets: true,
       });
-    } else if (ld.mode === 'power_on' && ld.y > 3.5) {
-      // Industrial hanging twin-tube fluorescent ceiling hood
-      const fixture = new THREE.Group();
-      fixture.position.set(ld.x, CEILING_Y - 0.18, ld.z);
+    } else if (ld.mode === 'power_on' && ld.y > 3.5 && ld.zone !== 'reactor_yard') {
+      if (ld.zone === 'containment_lab') {
+        addLabCyanFixture(ld.x, ld.z, 1.8);
+      } else {
+        // Industrial hanging twin-tube fluorescent ceiling hood
+        const fixture = new THREE.Group();
+        fixture.position.set(ld.x, CEILING_Y - 0.18, ld.z);
 
-      const hood = new THREE.Mesh(
-        new THREE.BoxGeometry(1.7, 0.12, 0.42),
-        girderMat
-      );
-      fixture.add(hood);
-
-      const tubeMat = new THREE.MeshStandardMaterial({
-        color: 0xdff2ff,
-        emissive: 0xd8f0ff,
-        emissiveIntensity: 0.08,
-        roughness: 0.2,
-      });
-      anim.fluorescentMats.push(tubeMat);
-
-      for (const tz of [-0.09, 0.09]) {
-        const tube = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.032, 0.032, 1.54, 8),
-          tubeMat
+        const hood = new THREE.Mesh(
+          new THREE.BoxGeometry(1.7, 0.12, 0.42),
+          girderMat
         );
-        tube.rotation.z = Math.PI / 2;
-        tube.position.set(0, -0.07, tz);
-        fixture.add(tube);
+        fixture.add(hood);
+
+        const tubeMat = new THREE.MeshStandardMaterial({
+          color: 0xdff2ff,
+          emissive: 0xd8f0ff,
+          emissiveIntensity: 0.08,
+          roughness: 0.2,
+        });
+        anim.fluorescentMats.push(tubeMat);
+
+        for (const tz of [-0.09, 0.09]) {
+          const tube = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.032, 0.032, 1.54, 8),
+            tubeMat
+          );
+          tube.rotation.z = Math.PI / 2;
+          tube.position.set(0, -0.07, tz);
+          fixture.add(tube);
+        }
+        group.add(fixture);
       }
-      group.add(fixture);
     } else if (ld.mode === 'power_off') {
       // Caged red bunker emergency strobe fixture
       const sconce = new THREE.Group();
@@ -1899,12 +2878,11 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   }
 
   // =========================================================================
-  // 11. DIRECTIONAL BUNKER SIGNAGE & ATMOSPHERIC FLOOR BLOOD DECALS
+  // 11. DIRECTIONAL MILITARY BUNKER SIGNAGE & ATMOSPHERIC FLOOR BLOOD DECALS
   // =========================================================================
-  // Courtyard North wall heroic banner facing Spawn
   addWallSign(
     group,
-    'SECTOR 04 // RESTORE POWER',
+    'SECTOR 04 - RESTORE POWER',
     '#1b1e22',
     '#e8b93a',
     0,
@@ -1917,9 +2895,14 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   // Doorway header directional signs
   addWallSign(group, '<- WEST ARMORY', '#1c2026', '#f0f4f8', -11.66, 4.05, 10, Math.PI / 2, 2.5, 0.62);
   addWallSign(group, 'EAST MESS HALL ->', '#1c2026', '#f0f4f8', 11.66, 4.05, 10, -Math.PI / 2, 2.5, 0.62);
-  addWallSign(group, 'GENERATOR // POWER ->', '#221818', '#ffcf48', -12.34, 4.05, -6, -Math.PI / 2, 2.7, 0.62);
-  addWallSign(group, '<- GENERATOR // POWER', '#221818', '#ffcf48', 12.34, 4.05, -6, Math.PI / 2, 2.7, 0.62);
+  addWallSign(group, 'GENERATOR & POWER ->', '#221818', '#ffcf48', -12.34, 4.05, -6, -Math.PI / 2, 2.7, 0.62);
+  addWallSign(group, '<- GENERATOR & POWER', '#221818', '#ffcf48', 12.34, 4.05, -6, Math.PI / 2, 2.7, 0.62);
   addWallSign(group, 'PACK-A-PUNCH CHAMBER', '#0e1d30', '#4af0ff', 0, 4.05, -23.66, 0, 3.6, 0.72);
+  // New sector header signs: North Reactor Yard & Containment Lab
+  addWallSign(group, 'REACTOR YARD', '#1c2024', '#ffcb38', 7.5, 4.05, -23.66, 0, 2.7, 0.64);
+  addWallSign(group, 'GENERATOR HALL', '#1c2024', '#e2e8f0', 7.5, 4.05, -24.34, Math.PI, 2.7, 0.64);
+  addWallSign(group, 'CONTAINMENT LAB', '#0f2528', '#38f2ff', -25.66, 4.05, 3.0, Math.PI / 2, 2.8, 0.64);
+  addWallSign(group, 'WEST ARMORY', '#1c2026', '#e2e8f0', -26.34, 4.05, 3.0, -Math.PI / 2, 2.5, 0.64);
 
   // Subtle floor blood splatter decals near barrier windows & battle scars
   const bloodMat = new THREE.MeshBasicMaterial({
@@ -1939,6 +2922,10 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
     [-10.3, -16.8, 1.6, 1.7],
     [10.2, -17.2, 1.7, 0.3],
     [-2.2, 6.2, 1.4, 1.1],
+    [-8.0, -44.2, 1.8, 1.4],
+    [7.8, -44.0, 1.7, 2.6],
+    [-38.2, -2.8, 1.7, 0.5],
+    [-38.2, 11.2, 1.6, 2.2],
   ];
   for (const [bx, bz, bsz, brot] of bloodSpots) {
     const decal = new THREE.Mesh(new THREE.PlaneGeometry(bsz, bsz), bloodMat);
@@ -1952,21 +2939,30 @@ export function buildMap(scene: THREE.Scene, mapDef: MapDefinition): BuiltMap {
   group.updateMatrixWorld(true);
   syncPooledLights(anim, _defaultFocusPos);
 
-  return {
+  const built: BuiltMap = {
     group,
     staticColliders,
     doors,
+    ventGrates,
     barriers,
     perkMeshes,
     mysteryBoxPads,
     powerSwitch,
     packAPunch,
+    armorBenches,
+    ammoCaches,
     wallBuyMeshes,
     dynamicLights,
     textures,
     skyMoonLight,
     hemiLight,
   };
+
+  if (assets) {
+    applyLoadedAssets(built, assets);
+  }
+
+  return built;
 }
 
 // Reusable scratch objects to avoid per-frame allocations in updateMapEnvironment
@@ -2145,20 +3141,30 @@ export function updateMapEnvironment(
     }
     for (const em of anim.embers) {
       const cycle = (time * 0.65 + em.phase) % 1;
-      em.mesh.position.y = 1.0 + cycle * 1.45;
+      em.mesh.position.y = em.baseY + cycle * 1.45;
       em.mesh.position.x = em.baseX + Math.sin(time * 3.2 + em.phase * 4) * 0.14;
       em.mesh.position.z = em.baseZ + Math.cos(time * 2.8 + em.phase * 3) * 0.14;
       const sc = Math.max(0.01, (1 - cycle) * 1.1);
       em.mesh.scale.setScalar(sc);
     }
 
-    // 5. Ceiling Fluorescent Tubes & Emergency Red Strobes
+    // 5. Ceiling Fluorescent Tubes, Floodlights & Emergency Red Strobes
     for (const mat of anim.fluorescentMats) {
-      mat.emissiveIntensity = 0.06 + p * 1.55;
+      mat.emissiveIntensity = 0.08 + p * 1.55;
     }
     const emergencyPulse = 0.55 + 0.45 * Math.sin(time * 3.4);
     for (const mat of anim.emergencyMats) {
       mat.emissiveIntensity = (1 - p) * (0.9 + emergencyPulse * 0.8);
+    }
+
+    // 5b. Containment Lab Element-115 Specimen Containment Tanks
+    for (let i = 0; i < anim.labVatMats.length; i++) {
+      const bioPulse = 0.86 + 0.14 * Math.sin(time * 2.8 + i * 2.1);
+      anim.labVatMats[i].emissiveIntensity = (0.34 + p * 1.25) * bioPulse;
+    }
+    for (const sp of anim.labSpecimens) {
+      sp.mesh.position.y = sp.baseY + Math.sin(time * 1.6 + sp.phase) * 0.14;
+      sp.mesh.rotation.y += dt * (0.45 + p * 0.65);
     }
 
     // 6. Central Tesla Turbine Reactor Coils & Plasma Pulse
@@ -2273,18 +3279,69 @@ const PERK_ENAMEL_TINTS: Record<PerkId, number> = {
   speed_cola: 0x1d8a47, // emerald
   double_tap: 0xc97616, // amber
   stamin_up: 0xb8961c, // gold/olive
+  phd_slider: 0x7e22ce, // royal purple
+  deadshot: 0xc2410c, // burnt orange
+  mule_kick: 0x059669, // jade green
 };
+
+/** Helper to normalize a cloned GLB prop to a target footprint and rest it cleanly on Y = 0. */
+function fitGlbPropToGround(
+  template: THREE.Group,
+  targetMaxSpan: number,
+  name: string
+): THREE.Group {
+  const wrapper = new THREE.Group();
+  wrapper.name = name;
+  const clone = cloneModelWithUniqueMaterials(template);
+  clone.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(clone);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const maxSpan = Math.max(size.x, size.z, size.y, 0.01);
+  const scale = targetMaxSpan / maxSpan;
+
+  clone.position.set(-center.x, -box.min.y, -center.z);
+  clone.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+    }
+  });
+
+  const pivot = new THREE.Group();
+  pivot.add(clone);
+  pivot.scale.setScalar(scale);
+  wrapper.add(pivot);
+  return wrapper;
+}
 
 /**
  * Hot-swaps procedural surface textures for Nano Banana PBR textures and upgrades
- * hero props (Perk machines, Mystery Box pads, Pack-a-Punch, Tesla Core) with
- * real Blender 4.0.2 `.glb` models once loaded. Safe to omit in headless tests.
+ * hero props (Perk machines, Mystery Box pads, Pack-a-Punch, Tesla Core,
+ * Armor Benches, Ammo Caches, Crashed Extraction Chopper) with real Blender `.glb`
+ * models once loaded. Safe to omit in headless tests.
  */
 export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   const anim = built.group.userData.anim as MapAnimData | undefined;
+  const extTextures = assets.textures as ExtendedLoadedTextures;
+  const extProps = assets.props as ExtendedLoadedProps;
   const procTex = built.group.userData.proceduralTextures as
     | Record<
-        'concrete' | 'brick' | 'floor' | 'ceiling' | 'metal' | 'wood' | 'crate' | 'sandbag',
+        | 'concrete'
+        | 'brick'
+        | 'floor'
+        | 'ceiling'
+        | 'metal'
+        | 'wood'
+        | 'crate'
+        | 'sandbag'
+        | 'labTile'
+        | 'asphalt',
         THREE.Texture
       >
     | undefined;
@@ -2297,30 +3354,36 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
       THREE.Texture,
       { replacement: THREE.Texture; colorTint?: number }
     >();
-    if (assets.textures.concrete) {
-      texMap.set(procTex.concrete, { replacement: assets.textures.concrete });
+    if (extTextures.concrete) {
+      texMap.set(procTex.concrete, { replacement: extTextures.concrete });
       texMap.set(procTex.ceiling, {
-        replacement: assets.textures.concrete,
+        replacement: extTextures.concrete,
         colorTint: 0x767c85,
       });
     }
-    if (assets.textures.brick) {
-      texMap.set(procTex.brick, { replacement: assets.textures.brick });
+    if (extTextures.brick) {
+      texMap.set(procTex.brick, { replacement: extTextures.brick });
     }
-    if (assets.textures.floor) {
-      texMap.set(procTex.floor, { replacement: assets.textures.floor });
+    if (extTextures.floor) {
+      texMap.set(procTex.floor, { replacement: extTextures.floor });
     }
-    if (assets.textures.metal) {
-      texMap.set(procTex.metal, { replacement: assets.textures.metal });
+    if (extTextures.metal) {
+      texMap.set(procTex.metal, { replacement: extTextures.metal });
     }
-    if (assets.textures.wood) {
-      texMap.set(procTex.wood, { replacement: assets.textures.wood });
+    if (extTextures.wood) {
+      texMap.set(procTex.wood, { replacement: extTextures.wood });
     }
-    if (assets.textures.crate) {
-      texMap.set(procTex.crate, { replacement: assets.textures.crate });
+    if (extTextures.crate) {
+      texMap.set(procTex.crate, { replacement: extTextures.crate });
     }
-    if (assets.textures.sandbag) {
-      texMap.set(procTex.sandbag, { replacement: assets.textures.sandbag });
+    if (extTextures.sandbag) {
+      texMap.set(procTex.sandbag, { replacement: extTextures.sandbag });
+    }
+    if (extTextures.labTile) {
+      texMap.set(procTex.labTile, { replacement: extTextures.labTile });
+    }
+    if (extTextures.helipadAsphalt) {
+      texMap.set(procTex.asphalt, { replacement: extTextures.helipadAsphalt });
     }
 
     const upgradedMats = new Set<THREE.Material>();
@@ -2365,8 +3428,8 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   }
 
   // Keep built.textures.papCamo updated if Nano Banana PaP camo loaded
-  if (assets.textures.papCamo) {
-    const papTex = assets.textures.papCamo.clone();
+  if (extTextures.papCamo) {
+    const papTex = extTextures.papCamo.clone();
     papTex.wrapS = THREE.RepeatWrapping;
     papTex.wrapT = THREE.RepeatWrapping;
     papTex.colorSpace = THREE.SRGBColorSpace;
@@ -2376,9 +3439,9 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   }
 
   // -------------------------------------------------------------------------
-  // 2. Swap 5 Perk-a-Cola Machines -> perk_machine.glb + Nano Banana posters
+  // 2. Swap All 8 Perk-a-Cola Machines -> perk_machine.glb + Nano Banana posters
   // -------------------------------------------------------------------------
-  if (assets.props.perk_machine) {
+  if (extProps.perk_machine) {
     if (anim) anim.perkBeaconMats = [];
     for (const [perkId, entry] of built.perkMeshes.entries()) {
       const spec = PERK_VISUALS[perkId];
@@ -2392,27 +3455,26 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
         }
       }
 
-      const clone = cloneModelWithUniqueMaterials(assets.props.perk_machine);
+      const clone = cloneModelWithUniqueMaterials(extProps.perk_machine);
       clone.name = `PerkModel_${perkId}`;
       entry.group.add(clone);
 
-      let posterMat: THREE.MeshStandardMaterial | null = null;
-      const rawPoster = assets.textures.perks[perkId];
-      if (rawPoster) {
-        const posterTex = rawPoster.clone();
-        posterTex.flipY = false; // glTF 0..1 planar UVs on MarqueePanel
-        posterTex.colorSpace = THREE.SRGBColorSpace;
-        posterTex.anisotropy = 4;
-        posterTex.needsUpdate = true;
-        posterMat = new THREE.MeshStandardMaterial({
-          map: posterTex,
-          emissive: new THREE.Color(0xffffff),
-          emissiveMap: posterTex,
-          emissiveIntensity: spec.requiresPower ? 0.15 : 0.68,
-          roughness: 0.25,
-          metalness: 0.06,
-        });
-      }
+      const rawPoster = extTextures.perks?.[perkId];
+      const posterTex = rawPoster
+        ? rawPoster.clone()
+        : createPerkFallbackSignTexture(perkId);
+      posterTex.flipY = false; // glTF 0..1 planar UVs on MarqueePanel
+      posterTex.colorSpace = THREE.SRGBColorSpace;
+      posterTex.anisotropy = 4;
+      posterTex.needsUpdate = true;
+      const posterMat = new THREE.MeshStandardMaterial({
+        map: posterTex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: posterTex,
+        emissiveIntensity: spec.requiresPower ? 0.15 : 0.68,
+        roughness: 0.25,
+        metalness: 0.06,
+      });
 
       clone.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
@@ -2426,7 +3488,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
           (!Array.isArray(mesh.material) &&
             mesh.material?.name === 'Mat_PerkMarquee');
 
-        if (isMarquee && posterMat) {
+        if (isMarquee) {
           mesh.material = posterMat;
           entry.screenMat = posterMat;
           return;
@@ -2446,8 +3508,6 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
             if (anim) {
               anim.perkBeaconMats.push({ perkId, mat: m });
             }
-          } else if (isMarquee && !posterMat) {
-            entry.screenMat = m;
           }
         }
       });
@@ -2455,9 +3515,9 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   }
 
   // -------------------------------------------------------------------------
-  // 3. Swap 3 Mystery Box Pads -> mystery_box.glb + real hinged Lid node
+  // 3. Swap Mystery Box Pads -> mystery_box.glb + real hinged Lid node
   // -------------------------------------------------------------------------
-  if (assets.props.mystery_box) {
+  if (extProps.mystery_box) {
     for (const pad of built.mysteryBoxPads) {
       const prevLidRotX = pad.lid.rotation.x;
 
@@ -2469,7 +3529,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
         }
       }
 
-      const clone = cloneModelWithUniqueMaterials(assets.props.mystery_box);
+      const clone = cloneModelWithUniqueMaterials(extProps.mystery_box);
       clone.name = `MysteryBoxModel_${pad.def.id}`;
       // 1.1x matches the 2.4m iron floor pad & Interactables weaponMount base Y=0.84 cleanly
       clone.scale.setScalar(1.1);
@@ -2493,7 +3553,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   // -------------------------------------------------------------------------
   // 4. Swap Pack-a-Punch Machine -> pack_a_punch.glb
   // -------------------------------------------------------------------------
-  if (assets.props.pack_a_punch) {
+  if (extProps.pack_a_punch) {
     const papGroup = built.packAPunch.group;
     for (let i = papGroup.children.length - 1; i >= 0; i--) {
       const child = papGroup.children[i];
@@ -2506,7 +3566,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
       }
     }
 
-    const clone = cloneModelWithUniqueMaterials(assets.props.pack_a_punch);
+    const clone = cloneModelWithUniqueMaterials(extProps.pack_a_punch);
     clone.name = 'PackAPunchModel';
     // 1.18x centers the real Blender intake bay right on slotMount (0, 0.92, 0.62)
     clone.scale.setScalar(1.18);
@@ -2563,7 +3623,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
   // -------------------------------------------------------------------------
   // 5. Swap Central Tesla Turbine Core -> tesla_core.glb
   // -------------------------------------------------------------------------
-  if (assets.props.tesla_core) {
+  if (extProps.tesla_core) {
     const oldTesla =
       built.group.getObjectByName('ProceduralTeslaCore') ??
       built.group.getObjectByName('TeslaCoreModel');
@@ -2573,7 +3633,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
       built.group.remove(oldTesla);
     }
 
-    const clone = cloneModelWithUniqueMaterials(assets.props.tesla_core);
+    const clone = cloneModelWithUniqueMaterials(extProps.tesla_core);
     clone.name = 'TeslaCoreModel';
     clone.position.set(tx, 0, tz);
     // Scale cleanly to span floor-to-ceiling (4.6m) inside the 3.2m collider footprint
@@ -2606,28 +3666,112 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
       }
     });
   }
+
+  // -------------------------------------------------------------------------
+  // 6. Swap Armor & Tactical Benches -> armor_bench.glb
+  // -------------------------------------------------------------------------
+  if (extProps.armor_bench) {
+    for (const bench of built.armorBenches) {
+      for (let i = bench.group.children.length - 1; i >= 0; i--) {
+        const child = bench.group.children[i];
+        if (child !== bench.light && child.name !== VIRTUAL_LIGHT_ANCHOR_NAME) {
+          bench.group.remove(child);
+        }
+      }
+      const fitted = fitGlbPropToGround(
+        extProps.armor_bench,
+        1.9,
+        `ArmorBenchModel_${bench.def.id}`
+      );
+      bench.group.add(fitted);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. Swap Ammo Cache Crates -> ammo_crate.glb
+  // -------------------------------------------------------------------------
+  if (extProps.ammo_crate) {
+    for (const cache of built.ammoCaches) {
+      for (let i = cache.group.children.length - 1; i >= 0; i--) {
+        cache.group.remove(cache.group.children[i]);
+      }
+      const fitted = fitGlbPropToGround(
+        extProps.ammo_crate,
+        1.5,
+        `AmmoCacheModel_${cache.def.id}`
+      );
+      cache.group.add(fitted);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. Swap Crashed Extraction Chopper -> crashed_heli.glb (keeps engine fire!)
+  // -------------------------------------------------------------------------
+  if (extProps.crashed_heli) {
+    const oldHeli =
+      built.group.getObjectByName('ProceduralCrashedHeli') ??
+      built.group.getObjectByName('CrashedHeliModel');
+    const hx = oldHeli ? oldHeli.position.x : 0;
+    const hz = oldHeli ? oldHeli.position.z : -35.5;
+    if (oldHeli) {
+      built.group.remove(oldHeli);
+    }
+    const fitted = fitGlbPropToGround(extProps.crashed_heli, 6.2, 'CrashedHeliModel');
+    fitted.position.set(hx, 0, hz);
+    built.group.add(fitted);
+  }
 }
 
 export function getActiveColliders(built: BuiltMap): AABB[] {
   const active: AABB[] = [...built.staticColliders];
+  const openDoorIds = new Set<string>();
   for (const door of built.doors) {
-    if (!door.isOpen) {
+    if (door.isOpen) {
+      openDoorIds.add(door.def.id);
+    } else {
       active.push(door.collider);
+    }
+  }
+  if (built.ventGrates) {
+    for (const vg of built.ventGrates) {
+      if (!openDoorIds.has(vg.linkedDoorId)) {
+        active.push(vg.collider);
+      }
     }
   }
   return active;
 }
 
 export function setDoorOpenVisual(door: DoorRuntime, dt: number): void {
+  const linkedVents = door.mesh.userData.linkedVentGrates as
+    | VentGrateRuntime[]
+    | undefined;
+
   if (!door.isOpen) {
     door.openProgress = 0;
     door.mesh.position.y = 0;
+    if (linkedVents) {
+      for (const vg of linkedVents) {
+        vg.shutter.position.y = 0;
+        vg.statusLedMat.color.setHex(0xff2b20);
+        vg.statusLedMat.emissive.setHex(0xff2b20);
+      }
+    }
     return;
   }
+
   door.openProgress = Math.min(1, door.openProgress + Math.max(0, dt) * 1.45);
   // Smooth ease-out cubic lift into bunker ceiling bulkhead
   const eased = 1 - Math.pow(1 - door.openProgress, 3);
   door.mesh.position.y = eased * (door.def.h - 0.12);
+
+  if (linkedVents) {
+    for (const vg of linkedVents) {
+      vg.shutter.position.y = eased * vg.openHeight;
+      vg.statusLedMat.color.setHex(0x22ff66);
+      vg.statusLedMat.emissive.setHex(0x22ff66);
+    }
+  }
 }
 
 export function syncBarrierPlanks(barrier: BarrierWindowRuntime): void {

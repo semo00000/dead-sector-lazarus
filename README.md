@@ -1,36 +1,48 @@
-# DEAD SECTOR // PROJECT LAZARUS
+# DEAD SECTOR — Operation Overdrive (v2.0)
 
-> **3D Call of Duty Zombies survival shooter + Pure-Neural Elman RNN AI Pilot + PyTorch CUDA RTX 50-Series GPU Trainer**
+> **3D Call of Duty Zombies survival shooter + 116K-Parameter GRU-128 Neural AI Pilot (Project Lazarus v2) + PyTorch CUDA RTX 50-Series GPU Trainer**
 
-Built with **Three.js + TypeScript + Vite**, custom **Blender 4.0.2 `.glb` 3D models**, **Nano Banana PBR textures & vintage Perk-a-Cola posters**, **procedural Web Audio API sound design**, an **in-browser live Neural AI Pilot (Project Lazarus)** trained from scratch without hand-coded tactics, and a **pure-CUDA PyTorch GPU trainer (`gpu_trainer/`)** tuned for **NVIDIA RTX 5060 Ti (Blackwell `sm_120`, CUDA 12.8)**.
+Built with **Three.js + TypeScript + Vite**, **31 Blender 4.0.2 `.glb` 3D models**, **23 PBR textures & vintage Perk-a-Cola posters**, a **procedural Web Audio API sound engine**, an **in-browser live Recurrent Neural AI Pilot**, and a **pure-CUDA PyTorch GPU trainer (`gpu_trainer/`)** tuned for **NVIDIA RTX 5060 Ti (Blackwell `sm_120`, CUDA 12.8)**.
+
+**Live Playable Build:** [semo00000.github.io/dead-sector-lazarus](https://semo00000.github.io/dead-sector-lazarus/)
 
 ---
 
 ## Features
 
-### 1. Classic Zombies Gameplay (Three.js First-Person 3D)
-- **4-Sector Underground Bunker**: Starting Hall, West Armory, East Mess Hall, and Generator Hall — connected by purchasable debris/blast doors and a Generator Power Switch.
-- **12 Weapons + Pack-a-Punch**: M1911, M14, Olympia, MP40, Stakeout, AK-74u, STG-44, RPK, Galil, L96A1, plus Wonder Weapons (**Ray Gun** & **Thundergun**), every one Pack-a-Punchable (`5,000 pts`) with custom upgraded names, cosmic camo, and boosted stats.
-- **5 Perk-a-Cola Machines**: Quick Revive (Solo Self-Revive), Juggernog, Speed Cola, Double Tap II, and Stamin-Up with vintage Nano Banana poster marquees and procedural jingles.
-- **Core Loops**: Boardable window barriers (`Hold F/E`), Mystery Box with Teddy Bear relocation, 5 Power-Up drops (Max Ammo, Insta-Kill, Double Points, Nuke, Carpenter), frag grenades, melee lunges, Hellhound special rounds, Armored Brutes, and full Web Audio procedural SFX.
+### 1. Authentic Call of Duty Zombies Gameplay (v2.0 — Operation Overdrive)
+- **6-Sector Underground & Open-Sky Map ("BUNKER 04")**:
+  - **Spawn Courtyard**, **West Armory**, **East Bunker Corridor**, **Generator Hall & Pack-a-Punch**, **North Reactor Yard** (open-sky moonlit concrete helipad + burning crashed helicopter), and **Sub-Level Containment Lab** (Element-115 glowing vats), plus **2 crouch-only maintenance vents** (`1.45m` clearance) that unseal once their sector blast doors open.
+- **Tactical Movement & Survivability**:
+  - **Crouch (`C` / `Ctrl`)**: Tightens hipfire spread & recoil, dodges boss arc beams behind low cover, and traverses maintenance vents.
+  - **Sprint-Slide & Slide-Cancel (`Shift + W + C`, `Space` / `Shift` to cancel)**: High-momentum `10.6–11.8 m/s` tactical slide with camera roll, FOV surge, and `-22°` canted hipfire.
+  - **Armor Plate System (`150` Armor HP)**: 3-segment plate vest absorbing `60%` of incoming damage, refillable at Armor Benches (`1,000 pts`) or dropped by bosses.
+  - **Anti-Windmill Hit-Grace & Rebalanced Round-35 Cap**: `0.28s` melee hit-grace (`0.18s` Hardcore), fair Sprinter/Hellhound speeds, and a Round-35 zombie HP cap (`5,500 HP` Classic / `6,875` Hardcore) so deep high-round runs reward mastery.
+- **16 Weapons, 3-Tier Pack-a-Punch & 4 Elemental Ammo Mods**:
+  - M1911, M14, Olympia, MP40, Stakeout, AK-74u, STG-44, **PPSh-41**, **MG42**, RPK, Galil, L96A1, plus 4 Wonder Weapons: **Ray Gun**, **Ray Gun Mark II**, **Thundergun**, and **Wunderwaffe DG-2**.
+  - **3-Tier Pack-a-Punch** (`5,000 → 12,000 → 25,000 pts`) with Tier I/II/III scaling and glow.
+  - **4 Elemental Ammo Mods** (`2,000 pts`): **Dead Wire**, **Cryofreeze**, **Napalm Burst**, and **Shatter Blast**.
+  - **Monkey Bombs (`T`)**: Purchasable at Armor Benches (`1,500 pts`), luring non-boss hordes for `4.5s` before detonating.
+- **8 Perk-a-Cola Machines**: Quick Revive (3 solo auto-revives + faster `2.1s` regen), Juggernog (`250 HP`), Speed Cola (`2×` reload & repair), Double Tap II (`2×` projectiles & `+33%` RPM), Stamin-Up (`+18%` speed & `2×` stamina), **PhD Slider** (explosive immunity + radial slide shockwave), **Deadshot Daiquiri** (`+45%` headshot/weakpoint crit, recoil & spread reduction), and **Mule Kick** (3rd weapon slot via `3` + `20%` ammo drops).
+- **Multi-Phase Boss Fights**:
+  - **Panzer Soldat "KRIEG-09"** (Rounds 8, 16, 24...): Flamethrower sweep, Jetpack Leap Slam with ground impact telegraph, shatterable faceplate weakpoint (`2.5×` crit), Phase 2 enrage.
+  - **Tesla Abomination "SUBJECT ZERO"** (Rounds 12, 28, 36...): Arc Lightning Beam (dodgeable by crouching behind low cover or sliding), Bull Charge wall-stun exposing its glowing chest core (`2.6×` crit), Phase 2 enrage.
+  - Defeating a boss guarantees `+1,500 pts`, Full Armor, Max Ammo, Bonus Points, and a Free Random Perk.
 
-### 2. Custom Asset Pipeline (Blender 4.0.2 + Nano Banana)
-- **21 Blender `.glb` Models** (`public/assets/models/`):
-  - Characters & Props: `zombie.glb`, `hellhound.glb`, `brute.glb`, `pack_a_punch.glb`, `mystery_box.glb`, `perk_machine.glb`, `teddy_bear.glb`, `tesla_core.glb`
-  - First-Person Weapons (13): all 12 guns + combat knife in `public/assets/models/weapons/`
+### 2. Custom Asset Pipeline (54 Verified 3D & Texture Assets)
+- **31 Blender 4.0.2 `.glb` Models** (`public/assets/models/`):
+  - Characters, Bosses & Props (14): `zombie.glb`, `hellhound.glb`, `brute.glb`, `panzer_soldat.glb`, `tesla_abomination.glb`, `pack_a_punch.glb`, `mystery_box.glb`, `perk_machine.glb`, `teddy_bear.glb`, `tesla_core.glb`, `armor_bench.glb`, `ammo_crate.glb`, `monkey_bomb.glb`, `crashed_heli.glb`
+  - First-Person Weapons (17): all 16 firearms + combat knife in `public/assets/models/weapons/`
   - Reproducible generator scripts in `blender_scripts/`
-- **17 Nano Banana Textures & Posters** (`public/assets/textures/`): concrete, bunker brick, rusted metal, wood planks, Mystery Box wood, Pack-a-Punch cosmic camo & faceplate, zombie skin/coat, and all 5 Perk-a-Cola posters.
+- **23 PBR Textures & Vintage Enamel Perk Posters** (`public/assets/textures/`).
 
-### 3. Project Lazarus — Emergent Neural AI Pilot (`src/ai/`)
-A compact **2,404-parameter Elman Recurrent Neural Network** (`(32 + 8) -> 32 -> 24 -> 12`, leaky recurrent memory `0.85 * h2[:8] + 0.15 * prevRec`) that perceives the world purely through **32 egocentric sensors** (8-ray Lidar, closest threat bearings, tactical cluster vectors, resource & interactable beacons, ammo/HP/points) and outputs raw FPS controls (move, strafe, yaw/pitch deltas, fire, sprint, reload, interact, knife, grenade, swap, repair).
+### 3. Project Lazarus v2 — 116K-Parameter GRU-128 Neural AI Pilot (`src/ai/`)
+A **116,684-parameter Recurrent GRU policy** (`64 → 128 → GRU 128 → 64 → 12`, Float16 base64 serialized) navigating all 6 sectors via a **58-node collision-verified bunker nav graph** (`src/ai/bunkerNavGraph.ts`) with 64-dim egocentric sensors (3D wall-occluded LOS, Top-3 threat bearings, cluster vectors, routed objectives, vitals/economy).
 
-- **Zero hand-coded AI scripts** — every tactic (orbital horde kiting, headshot aim lock, knife economy, safe reloading, bunker door expansion, Power & Perk rushing, weapon upgrades, Power-Up intercepts) is discovered purely by optimizing neural weights.
-- **Live Neural Visualizer & Evolution Lab**: Press `WATCH NEURAL AI PILOT` on the title screen (or toggle **AI Pilot / Human Takeover** mid-match) to watch live 8-ray Lidar, firing neurons, action activations, and hot-swap between **Gen 1 Rookie** and **Gen 96+ Champion** in real time.
+- **High-Legibility AI Pilot & Training Lab**: Watch live GRU hidden activations and decisions in-match (`Tab` for instant takeover, `N` to hide/show), or open the **AI Training Lab** modal (`Barlow Condensed` + `Inter` + `IBM Plex Mono`) to inspect training curves, compare checkpoints (`Gen 1` through `Gen 360` Champion), and browse discovered tactics.
 
 ### 4. PyTorch CUDA GPU Trainer (`gpu_trainer/`) — RTX 5060 Ti Ready
-Want to train the neural network to **Gen 500+** on your local GPU and push upgraded Champions straight back to GitHub?
-
-`gpu_trainer/` re-implements the entire DEAD SECTOR combat simulation in **pure PyTorch CUDA tensors** (zero Python loops over batch dimension) with **< `1e-7` numerical parity** against the browser TypeScript `NeuralNet.ts`.
+`gpu_trainer/` mirrors the 6-sector map (`gpu_trainer/map_export.json`), 58-node nav graph, Round-35 HP cap, 8 perks, and 16 weapons in pure PyTorch CUDA tensors tuned for **NVIDIA RTX 5060 Ti (Blackwell `sm_120`, CUDA 12.8)**.
 
 ---
 
@@ -47,7 +59,7 @@ Open `http://127.0.0.1:5173` in your browser.
 
 ### Run Automated Tests & Build
 ```bash
-npm test          # 34 Vitest unit & neural AI verification tests
+npm test          # 39 Vitest mechanics & neural AI verification tests
 npm run build     # Type-check + production Vite bundle
 npm run package   # Build self-contained offline HTML + portable folder
 ```
@@ -58,8 +70,6 @@ npm run package   # Build self-contained offline HTML + portable folder
 
 > **RTX 50-Series (Blackwell `sm_120`) Note**: Requires PyTorch built with **CUDA 12.8 (`cu128`)**.
 
-### 1. One-Click Setup (Windows)
-Run [`gpu_trainer/setup_windows_5060ti.bat`](gpu_trainer/setup_windows_5060ti.bat), or set up manually:
 ```bash
 cd gpu_trainer
 python -m venv .venv
@@ -67,34 +77,15 @@ python -m venv .venv
 # Linux:   source .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
+
+# Export updated map graph after any map changes:
+node export_map_json.mjs
+
+# Resume Recurrent PPO training on the v2.0 6-sector map:
+python train_gpu.py --algo ppo --resume --generations 500 --ppo-envs 2048 --rollout-steps 128
 ```
 
-### 2. Resume From Gen 96 Champion on Your GPU
-
-**Option A — Batched CUDA OpenAI-ES + Adam (Recommended)**
-Evaluates **512–1,024 neural networks × 4 seeds = 2,048–4,096 simultaneous games** in one fused CUDA `einsum` pass:
-```bash
-python train_gpu.py --algo es --resume --generations 300 --pop 512 --seeds 4 --episode-steps 2200
-```
-*(With RTX 5060 Ti 16 GB VRAM, try `--pop 1024 --seeds 4` for 4,096 parallel matches!)*
-
-**Option B — Vectorized Recurrent PPO + GAE**
-Trains a clipped Actor-Critic across **2,048 parallel CUDA matches** and strips the critic head on export:
-```bash
-python train_gpu.py --algo ppo --resume --generations 300 --ppo-envs 2048 --rollout-steps 128
-```
-
-### 3. Verify Parity & Push Your New Champion Back to GitHub
-`train_gpu.py` writes directly into `src/ai/trainedBrains.ts`:
-```bash
-python verify_parity.py    # Confirms < 1e-5 PyTorch <-> TypeScript RNN parity
-cd ..
-npm test
-git add src/ai/trainedBrains.ts
-git commit -m "Train new Project Lazarus Champion on RTX 5060 Ti"
-git push
-```
-Pushing to `main` automatically runs tests, builds the 3D web bundle, and deploys the upgraded AI to GitHub Pages via `.github/workflows/deploy.yml`.
+Pushing updated weights (`src/ai/trainedBrains.ts`) to `main` automatically runs tests, builds the 3D bundle, and deploys to GitHub Pages via `.github/workflows/deploy.yml`.
 
 ---
 
@@ -104,32 +95,23 @@ Pushing to `main` automatically runs tests, builds the 3D web bundle, and deploy
 | :--- | :--- |
 | `W A S D` | Move |
 | `Mouse` | Aim |
-| `Left Click` | Fire |
-| `Right Click` | Aim Down Sights (ADS) |
-| `Shift` | Sprint |
-| `R` | Reload |
+| `Left Click` / `Right Click` | Fire / Aim Down Sights (ADS) |
+| `Shift` / `Space` | Sprint / Jump (Slide-Cancel) |
+| `C` or `Ctrl` | Crouch / Tactical Sprint-Slide (`Shift + W + C`) |
+| `R` / `V` or `Q` | Reload / Melee Knife Lunge |
+| `G` / `T` | Frag Grenade (hold to cook) / Monkey Bomb |
 | `F` / `E` | Buy / Interact / Hold to Repair Barrier |
-| `V` | Melee Knife Lunge |
-| `G` | Throw Frag Grenade |
-| `1` / `2` / `Q` / `Scroll` | Switch Weapon |
-| `Esc` / `P` | Pause |
+| `1` / `2` / `3` / `Scroll` | Switch Weapons (`3` unlocked with Mule Kick) |
+| `Tab` / `N` / `M` / `Esc` | AI Takeover / AI Panel / Minimap / Pause |
 
 ---
 
 ## Repository Layout
 
-```text
-dead-sector-lazarus/
-├── src/
-│   ├── ai/                  # Elman RNN, 32-dim Sensors, HeadlessSim, NeuralOverlay, trainedBrains.ts
-│   ├── audio/               # Web Audio API procedural SFX & Perk jingles
-│   ├── config/              # Map geometry, 12 weapons + PaP stats, 5 perks
-│   ├── engine/              # Three.js engine, GLB AssetLoader, Zombies, Weapons, VFX, Pathfinding
-│   └── ui/                  # HUD, Title Screen, Field Manual, styling
-├── gpu_trainer/             # PyTorch CUDA RTX 5060 Ti vectorized ES & PPO trainer + parity suite
-├── scripts/                 # Node.js multi-core CPU trainer & portable offline packager
-├── blender_scripts/         # Blender 4.0.2 Python scripts that generated all 21 .glb models
-├── public/assets/           # 21 .glb 3D models + 17 Nano Banana .jpg PBR textures & posters
-├── tests/                   # 34 Vitest gameplay + neural AI tests
-└── .github/workflows/       # GitHub Actions CI & GitHub Pages deployment
-```
+- `src/config/` — 6-sector map geometry, 16 weapons + 3-Tier PaP + 4 Ammo Mods, 8 perks
+- `src/engine/` — Three.js renderer, PlayerController (crouch/slide/armor), WeaponSystem, ZombieManager (Panzer Soldat & Tesla Abomination bosses), MapBuilder, Interactables, VFXManager, AssetLoader
+- `src/ui/` — Authentic Call of Duty left-rail lobby & frameless combat HUD
+- `src/ai/` — Project Lazarus v2 GRU-128 network, 64-dim sensors, 58-node nav graph, headless sim, high-legibility AI Training Lab
+- `gpu_trainer/` — Vectorized PyTorch CUDA PPO/ES trainer + `export_map_json.mjs`
+- `blender_scripts/` — Reproducible Blender 4.0.2 `.glb` & texture generators
+- `tests/` — 39 automated Vitest mechanics & neural AI tests

@@ -6,11 +6,17 @@ export type PropModelId =
   | 'zombie'
   | 'hellhound'
   | 'brute'
+  | 'panzer_soldat'
+  | 'tesla_abomination'
   | 'pack_a_punch'
   | 'mystery_box'
   | 'perk_machine'
   | 'teddy_bear'
-  | 'tesla_core';
+  | 'tesla_core'
+  | 'armor_bench'
+  | 'ammo_crate'
+  | 'monkey_bomb'
+  | 'crashed_heli';
 
 export type WeaponModelId = WeaponId | 'knife';
 
@@ -28,6 +34,9 @@ export interface LoadedAssets {
     zombieSkin?: THREE.Texture;
     zombieCoat?: THREE.Texture;
     papFaceplate?: THREE.Texture;
+    bossPanzerArmor?: THREE.Texture;
+    labTile?: THREE.Texture;
+    helipadAsphalt?: THREE.Texture;
     perks: Partial<Record<PerkId, THREE.Texture>>;
   };
   props: Partial<Record<PropModelId, THREE.Group>>;
@@ -52,6 +61,9 @@ const TEXTURE_MANIFEST: Array<{
   { key: 'zombieSkin', url: './assets/textures/zombie_skin.jpg', repeat: true },
   { key: 'zombieCoat', url: './assets/textures/zombie_coat.jpg', repeat: true },
   { key: 'papFaceplate', url: './assets/textures/pap_faceplate.jpg', repeat: false },
+  { key: 'bossPanzerArmor', url: './assets/textures/boss_panzer_armor.jpg', repeat: true },
+  { key: 'labTile', url: './assets/textures/lab_tile_tex.jpg', repeat: true },
+  { key: 'helipadAsphalt', url: './assets/textures/helipad_asphalt.jpg', repeat: true },
 ];
 
 const PERK_TEXTURE_MANIFEST: Array<{ id: PerkId; url: string }> = [
@@ -60,17 +72,26 @@ const PERK_TEXTURE_MANIFEST: Array<{ id: PerkId; url: string }> = [
   { id: 'double_tap', url: './assets/textures/perk_double_tap.jpg' },
   { id: 'quick_revive', url: './assets/textures/perk_quick_revive.jpg' },
   { id: 'stamin_up', url: './assets/textures/perk_stamin_up.jpg' },
+  { id: 'phd_slider', url: './assets/textures/perk_phd_slider.jpg' },
+  { id: 'deadshot', url: './assets/textures/perk_deadshot.jpg' },
+  { id: 'mule_kick', url: './assets/textures/perk_mule_kick.jpg' },
 ];
 
 const PROP_MODEL_MANIFEST: PropModelId[] = [
   'zombie',
   'hellhound',
   'brute',
+  'panzer_soldat',
+  'tesla_abomination',
   'pack_a_punch',
   'mystery_box',
   'perk_machine',
   'teddy_bear',
   'tesla_core',
+  'armor_bench',
+  'ammo_crate',
+  'monkey_bomb',
+  'crashed_heli',
 ];
 
 const WEAPON_MODEL_MANIFEST: WeaponModelId[] = [
@@ -84,8 +105,12 @@ const WEAPON_MODEL_MANIFEST: WeaponModelId[] = [
   'rpk',
   'galil',
   'l96a1',
+  'ppsh41',
+  'mg42',
   'raygun',
+  'raygun_mk2',
   'thundergun',
+  'wunderwaffe',
   'knife',
 ];
 
