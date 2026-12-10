@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-single/
+.venv/
+gpu_trainer/.venv/
+**/__pycache__/
+*.pyc
+.DS_Store
+*.log
+*.cpuprofile

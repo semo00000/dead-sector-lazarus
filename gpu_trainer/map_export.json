@@ -1,0 +1,1806 @@
+{
+  "mapName": "DEAD SECTOR // BUNKER 04",
+  "playerSpawn": {
+    "x": 0,
+    "y": 0,
+    "z": 12
+  },
+  "playerSpawnYaw": 0,
+  "zones": [
+    {
+      "id": "courtyard",
+      "displayName": "Spawn Courtyard",
+      "minX": -12,
+      "maxX": 12,
+      "minZ": 2,
+      "maxZ": 22
+    },
+    {
+      "id": "armory",
+      "displayName": "West Armory",
+      "minX": -26,
+      "maxX": -12,
+      "minZ": -10,
+      "maxZ": 18
+    },
+    {
+      "id": "corridor",
+      "displayName": "East Mess Hall",
+      "minX": 12,
+      "maxX": 26,
+      "minZ": -10,
+      "maxZ": 18
+    },
+    {
+      "id": "generator",
+      "displayName": "Generator Hall",
+      "minX": -12,
+      "maxX": 12,
+      "minZ": -24,
+      "maxZ": 2
+    }
+  ],
+  "walls": [
+    {
+      "id": "div_courtyard_generator",
+      "minX": -11.7,
+      "maxX": 11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 1.7,
+      "maxZ": 2.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_w",
+      "minX": -12.3,
+      "maxX": -7.099999999999999,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_sw_sill",
+      "minX": -7.1,
+      "maxX": -4.9,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_sw_hdr",
+      "minX": -7.1,
+      "maxX": -4.9,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_mid",
+      "minX": -4.9,
+      "maxX": 4.9,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_se_sill",
+      "minX": 4.9,
+      "maxX": 7.1,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_se_hdr",
+      "minX": 4.9,
+      "maxX": 7.1,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_south_e",
+      "minX": 7.099999999999999,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 21.7,
+      "maxZ": 22.3,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_north_wall",
+      "minX": -12.3,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -24.3,
+      "maxZ": -23.7,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_gen_n",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -23.699999999999996,
+      "maxZ": -18.1,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_gen_win_sill",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": -18.1,
+      "maxZ": -15.899999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_gen_win_hdr",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -18.1,
+      "maxZ": -15.899999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_gen_mid",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -15.899999999999999,
+      "maxZ": -7.999999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_door_ag_hdr",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 3.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -8,
+      "maxZ": -4,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_center",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -4,
+      "maxZ": 8,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_door_ca_hdr",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 3.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 8,
+      "maxZ": 12,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_ct_s",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 12,
+      "maxZ": 18.9,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_ct_win_sill",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 18.9,
+      "maxZ": 21.1,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_ct_win_hdr",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 18.9,
+      "maxZ": 21.1,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_w_ct_corner",
+      "minX": -12.3,
+      "maxX": -11.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 21.1,
+      "maxZ": 21.699999999999996,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_gen_n",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -23.699999999999996,
+      "maxZ": -18.1,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_gen_win_sill",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": -18.1,
+      "maxZ": -15.899999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_gen_win_hdr",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -18.1,
+      "maxZ": -15.899999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_gen_mid",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -15.899999999999999,
+      "maxZ": -7.999999999999999,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_door_cg_hdr",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 3.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -8,
+      "maxZ": -4,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_center",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -4,
+      "maxZ": 8,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_door_cc_hdr",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 3.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 8,
+      "maxZ": 12,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_ct_s",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 12,
+      "maxZ": 18.9,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_ct_win_sill",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 18.9,
+      "maxZ": 21.1,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_ct_win_hdr",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 18.9,
+      "maxZ": 21.1,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "spine_e_ct_corner",
+      "minX": 11.7,
+      "maxX": 12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 21.1,
+      "maxZ": 21.699999999999996,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_north_wall",
+      "minX": -26.3,
+      "maxX": -12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -10.3,
+      "maxZ": -9.7,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_south_wall",
+      "minX": -26.3,
+      "maxX": -12.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 17.7,
+      "maxZ": 18.3,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_n",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -9.7,
+      "maxZ": -4.1,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_n_sill",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": -4.1,
+      "maxZ": -1.9000000000000001,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_n_hdr",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -4.1,
+      "maxZ": -1.9000000000000001,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_mid",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -1.9000000000000004,
+      "maxZ": 9.9,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_s_sill",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 9.9,
+      "maxZ": 12.1,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_s_hdr",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 9.9,
+      "maxZ": 12.1,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_west_s",
+      "minX": -26.3,
+      "maxX": -25.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 12.099999999999998,
+      "maxZ": 17.7,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_north_wall",
+      "minX": 12.3,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -10.3,
+      "maxZ": -9.7,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_south_wall",
+      "minX": 12.3,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 17.7,
+      "maxZ": 18.3,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_n",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -9.7,
+      "maxZ": -4.1,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_n_sill",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": -4.1,
+      "maxZ": -1.9000000000000001,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_n_hdr",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": -4.1,
+      "maxZ": -1.9000000000000001,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_mid",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -1.9000000000000004,
+      "maxZ": 9.9,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_s_sill",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 0.8,
+      "minZ": 9.9,
+      "maxZ": 12.1,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_s_hdr",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 2.5999999999999996,
+      "maxY": 4.6,
+      "minZ": 9.9,
+      "maxZ": 12.1,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_east_s",
+      "minX": 25.7,
+      "maxX": 26.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 12.099999999999998,
+      "maxZ": 17.7,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_pillar_nw",
+      "minX": -6.7,
+      "maxX": -5.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 5.7,
+      "maxZ": 6.7,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_pillar_ne",
+      "minX": 5.7,
+      "maxX": 6.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 5.7,
+      "maxZ": 6.7,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_pillar_sw",
+      "minX": -6.7,
+      "maxX": -5.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 16.7,
+      "maxZ": 17.7,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_pillar_se",
+      "minX": 5.7,
+      "maxX": 6.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 16.7,
+      "maxZ": 17.7,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_rubble_sw",
+      "minX": -3.4,
+      "maxX": -1.4,
+      "minY": 0,
+      "maxY": 0.96,
+      "minZ": 15.625,
+      "maxZ": 16.375,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_rubble_se",
+      "minX": 3,
+      "maxX": 5,
+      "minY": 0,
+      "maxY": 0.96,
+      "minZ": 13.425,
+      "maxZ": 14.175,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "ct_crate_ne",
+      "minX": 9.100000000000001,
+      "maxX": 10.5,
+      "minY": 0,
+      "maxY": 1.1,
+      "minZ": 3.4,
+      "maxZ": 4.6,
+      "zone": "courtyard",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_pillar_n",
+      "minX": -19.7,
+      "maxX": -18.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -1.7,
+      "maxZ": -0.30000000000000004,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_pillar_s",
+      "minX": -19.7,
+      "maxX": -18.3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 8.3,
+      "maxZ": 9.7,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_crate_sw_base",
+      "minX": -24.5,
+      "maxX": -22.700000000000003,
+      "minY": 0,
+      "maxY": 1.1,
+      "minZ": 15.4,
+      "maxZ": 16.6,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_crate_sw_top",
+      "minX": -24.275000000000002,
+      "maxX": -23.325,
+      "minY": 1.1,
+      "maxY": 1.9,
+      "minZ": 15.625,
+      "maxZ": 16.475,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "arm_crate_nw",
+      "minX": -24.400000000000002,
+      "maxX": -22.8,
+      "minY": 0,
+      "maxY": 1.1,
+      "minZ": -8.9,
+      "maxZ": -7.700000000000001,
+      "zone": "armory",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_pillar_n",
+      "minX": 18.3,
+      "maxX": 19.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -1.7,
+      "maxZ": -0.30000000000000004,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_pillar_s",
+      "minX": 18.3,
+      "maxX": 19.7,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": 8.3,
+      "maxZ": 9.7,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_sandbag_mid",
+      "minX": 18.4,
+      "maxX": 19.6,
+      "minY": 0,
+      "maxY": 1.04,
+      "minZ": 2.3,
+      "maxZ": 5.7,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_sandbag_se",
+      "minX": 22.299999999999997,
+      "maxX": 24.5,
+      "minY": 0,
+      "maxY": 1,
+      "minZ": 15.425,
+      "maxZ": 16.375,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "cor_crate_ne",
+      "minX": 22.85,
+      "maxX": 24.35,
+      "minY": 0,
+      "maxY": 1.1,
+      "minZ": -8.9,
+      "maxZ": -7.700000000000001,
+      "zone": "corridor",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_tesla_core",
+      "minX": -1.6,
+      "maxX": 1.6,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -11.6,
+      "maxZ": -8.4,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_pap_buttress_w",
+      "minX": -3.8,
+      "maxX": -3,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -23.7,
+      "maxZ": -21.900000000000002,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_pap_buttress_e",
+      "minX": 3,
+      "maxX": 3.8,
+      "minY": 0,
+      "maxY": 4.6,
+      "minZ": -23.7,
+      "maxZ": -21.900000000000002,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_transformer_w",
+      "minX": -7.9,
+      "maxX": -5.699999999999999,
+      "minY": 0,
+      "maxY": 1.5,
+      "minZ": 0.3999999999999999,
+      "maxZ": 1.5,
+      "zone": "generator",
+      "blocksBullets": true
+    },
+    {
+      "id": "gen_transformer_e",
+      "minX": 5.699999999999999,
+      "maxX": 7.9,
+      "minY": 0,
+      "maxY": 1.5,
+      "minZ": 0.3999999999999999,
+      "maxZ": 1.5,
+      "zone": "generator",
+      "blocksBullets": true
+    }
+  ],
+  "doors": [
+    {
+      "id": "door_courtyard_armory",
+      "name": "West Armory Blast Door",
+      "x": -12,
+      "z": 10,
+      "minX": -12.275,
+      "maxX": -11.725,
+      "minY": 0,
+      "maxY": 3.6,
+      "minZ": 8,
+      "maxZ": 12,
+      "cost": 750,
+      "connects": [
+        "courtyard",
+        "armory"
+      ]
+    },
+    {
+      "id": "door_courtyard_corridor",
+      "name": "East Mess Hall Blast Door",
+      "x": 12,
+      "z": 10,
+      "minX": 11.725,
+      "maxX": 12.275,
+      "minY": 0,
+      "maxY": 3.6,
+      "minZ": 8,
+      "maxZ": 12,
+      "cost": 750,
+      "connects": [
+        "courtyard",
+        "corridor"
+      ]
+    },
+    {
+      "id": "door_armory_generator",
+      "name": "Generator West Gate",
+      "x": -12,
+      "z": -6,
+      "minX": -12.275,
+      "maxX": -11.725,
+      "minY": 0,
+      "maxY": 3.6,
+      "minZ": -8,
+      "maxZ": -4,
+      "cost": 1000,
+      "connects": [
+        "armory",
+        "generator"
+      ]
+    },
+    {
+      "id": "door_corridor_generator",
+      "name": "Generator East Gate",
+      "x": 12,
+      "z": -6,
+      "minX": 11.725,
+      "maxX": 12.275,
+      "minY": 0,
+      "maxY": 3.6,
+      "minZ": -8,
+      "maxZ": -4,
+      "cost": 1000,
+      "connects": [
+        "corridor",
+        "generator"
+      ]
+    }
+  ],
+  "barriers": [
+    {
+      "id": "barrier_courtyard_sw",
+      "zone": "courtyard",
+      "x": -6,
+      "z": 22,
+      "normalX": 0,
+      "normalZ": -1,
+      "spawnPos": {
+        "x": -6,
+        "y": 0,
+        "z": 25.2
+      },
+      "approachPos": {
+        "x": -6,
+        "y": 0,
+        "z": 23.15
+      },
+      "insidePos": {
+        "x": -6,
+        "y": 0,
+        "z": 20.2
+      }
+    },
+    {
+      "id": "barrier_courtyard_se",
+      "zone": "courtyard",
+      "x": 6,
+      "z": 22,
+      "normalX": 0,
+      "normalZ": -1,
+      "spawnPos": {
+        "x": 6,
+        "y": 0,
+        "z": 25.2
+      },
+      "approachPos": {
+        "x": 6,
+        "y": 0,
+        "z": 23.15
+      },
+      "insidePos": {
+        "x": 6,
+        "y": 0,
+        "z": 20.2
+      }
+    },
+    {
+      "id": "barrier_courtyard_w",
+      "zone": "courtyard",
+      "x": -12,
+      "z": 20,
+      "normalX": 1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": -15.2,
+        "y": 0,
+        "z": 20
+      },
+      "approachPos": {
+        "x": -13.15,
+        "y": 0,
+        "z": 20
+      },
+      "insidePos": {
+        "x": -10.2,
+        "y": 0,
+        "z": 20
+      }
+    },
+    {
+      "id": "barrier_courtyard_e",
+      "zone": "courtyard",
+      "x": 12,
+      "z": 20,
+      "normalX": -1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": 15.2,
+        "y": 0,
+        "z": 20
+      },
+      "approachPos": {
+        "x": 13.15,
+        "y": 0,
+        "z": 20
+      },
+      "insidePos": {
+        "x": 10.2,
+        "y": 0,
+        "z": 20
+      }
+    },
+    {
+      "id": "barrier_armory_n",
+      "zone": "armory",
+      "x": -26,
+      "z": -3,
+      "normalX": 1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": -29.2,
+        "y": 0,
+        "z": -3
+      },
+      "approachPos": {
+        "x": -27.15,
+        "y": 0,
+        "z": -3
+      },
+      "insidePos": {
+        "x": -24.2,
+        "y": 0,
+        "z": -3
+      }
+    },
+    {
+      "id": "barrier_armory_s",
+      "zone": "armory",
+      "x": -26,
+      "z": 11,
+      "normalX": 1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": -29.2,
+        "y": 0,
+        "z": 11
+      },
+      "approachPos": {
+        "x": -27.15,
+        "y": 0,
+        "z": 11
+      },
+      "insidePos": {
+        "x": -24.2,
+        "y": 0,
+        "z": 11
+      }
+    },
+    {
+      "id": "barrier_corridor_n",
+      "zone": "corridor",
+      "x": 26,
+      "z": -3,
+      "normalX": -1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": 29.2,
+        "y": 0,
+        "z": -3
+      },
+      "approachPos": {
+        "x": 27.15,
+        "y": 0,
+        "z": -3
+      },
+      "insidePos": {
+        "x": 24.2,
+        "y": 0,
+        "z": -3
+      }
+    },
+    {
+      "id": "barrier_corridor_s",
+      "zone": "corridor",
+      "x": 26,
+      "z": 11,
+      "normalX": -1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": 29.2,
+        "y": 0,
+        "z": 11
+      },
+      "approachPos": {
+        "x": 27.15,
+        "y": 0,
+        "z": 11
+      },
+      "insidePos": {
+        "x": 24.2,
+        "y": 0,
+        "z": 11
+      }
+    },
+    {
+      "id": "barrier_generator_w",
+      "zone": "generator",
+      "x": -12,
+      "z": -17,
+      "normalX": 1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": -15.2,
+        "y": 0,
+        "z": -17
+      },
+      "approachPos": {
+        "x": -13.15,
+        "y": 0,
+        "z": -17
+      },
+      "insidePos": {
+        "x": -10.2,
+        "y": 0,
+        "z": -17
+      }
+    },
+    {
+      "id": "barrier_generator_e",
+      "zone": "generator",
+      "x": 12,
+      "z": -17,
+      "normalX": -1,
+      "normalZ": 0,
+      "spawnPos": {
+        "x": 15.2,
+        "y": 0,
+        "z": -17
+      },
+      "approachPos": {
+        "x": 13.15,
+        "y": 0,
+        "z": -17
+      },
+      "insidePos": {
+        "x": 10.2,
+        "y": 0,
+        "z": -17
+      }
+    }
+  ],
+  "wallBuys": [
+    {
+      "id": "wb_m14",
+      "weaponId": "m14",
+      "cost": 500,
+      "zone": "courtyard",
+      "x": -4.5,
+      "y": 1.55,
+      "z": 2.33,
+      "normalX": 0,
+      "normalZ": 1
+    },
+    {
+      "id": "wb_olympia",
+      "weaponId": "olympia",
+      "cost": 500,
+      "zone": "courtyard",
+      "x": 4.5,
+      "y": 1.55,
+      "z": 2.33,
+      "normalX": 0,
+      "normalZ": 1
+    },
+    {
+      "id": "wb_mp40",
+      "weaponId": "mp40",
+      "cost": 1000,
+      "zone": "armory",
+      "x": -12.33,
+      "y": 1.55,
+      "z": 2,
+      "normalX": -1,
+      "normalZ": 0
+    },
+    {
+      "id": "wb_stakeout",
+      "weaponId": "stakeout",
+      "cost": 1500,
+      "zone": "armory",
+      "x": -25.67,
+      "y": 1.55,
+      "z": 4,
+      "normalX": 1,
+      "normalZ": 0
+    },
+    {
+      "id": "wb_stg44",
+      "weaponId": "stg44",
+      "cost": 1200,
+      "zone": "corridor",
+      "x": 12.33,
+      "y": 1.55,
+      "z": -0.5,
+      "normalX": 1,
+      "normalZ": 0
+    },
+    {
+      "id": "wb_ak74u",
+      "weaponId": "ak74u",
+      "cost": 1200,
+      "zone": "corridor",
+      "x": 25.67,
+      "y": 1.55,
+      "z": 4,
+      "normalX": -1,
+      "normalZ": 0
+    }
+  ],
+  "perkMachines": [
+    {
+      "id": "quick_revive",
+      "zone": "courtyard",
+      "x": -11.15,
+      "z": 5,
+      "rotationY": 1.5707963267948966
+    },
+    {
+      "id": "speed_cola",
+      "zone": "armory",
+      "x": -19,
+      "z": -9.15,
+      "rotationY": 0
+    },
+    {
+      "id": "double_tap",
+      "zone": "corridor",
+      "x": 19,
+      "z": -9.15,
+      "rotationY": 0
+    },
+    {
+      "id": "stamin_up",
+      "zone": "corridor",
+      "x": 12.85,
+      "z": 5.5,
+      "rotationY": 1.5707963267948966
+    },
+    {
+      "id": "juggernog",
+      "zone": "generator",
+      "x": -7.5,
+      "z": -23.15,
+      "rotationY": 0
+    }
+  ],
+  "mysteryBoxPads": [
+    {
+      "id": "box_armory",
+      "zone": "armory",
+      "x": -19,
+      "z": 16.95,
+      "rotationY": 3.141592653589793
+    },
+    {
+      "id": "box_corridor",
+      "zone": "corridor",
+      "x": 18.5,
+      "z": 16.95,
+      "rotationY": 3.141592653589793
+    },
+    {
+      "id": "box_generator",
+      "zone": "generator",
+      "x": 0,
+      "z": 0.95,
+      "rotationY": 3.141592653589793
+    }
+  ],
+  "powerSwitch": {
+    "zone": "generator",
+    "x": 6.5,
+    "y": 1.35,
+    "z": -23.4,
+    "rotationY": 0
+  },
+  "packAPunch": {
+    "zone": "generator",
+    "x": 0,
+    "z": -22.85,
+    "rotationY": 0,
+    "cost": 5000
+  },
+  "hellhoundSpawns": [
+    {
+      "zone": "courtyard",
+      "x": -8.5,
+      "z": 14
+    },
+    {
+      "zone": "courtyard",
+      "x": 8.5,
+      "z": 14
+    },
+    {
+      "zone": "courtyard",
+      "x": -8.5,
+      "z": 18.5
+    },
+    {
+      "zone": "courtyard",
+      "x": 8.5,
+      "z": 18.5
+    },
+    {
+      "zone": "courtyard",
+      "x": 0,
+      "z": 5
+    },
+    {
+      "zone": "armory",
+      "x": -22.5,
+      "z": -6
+    },
+    {
+      "zone": "armory",
+      "x": -15.5,
+      "z": -2
+    },
+    {
+      "zone": "armory",
+      "x": -22.5,
+      "z": 5
+    },
+    {
+      "zone": "armory",
+      "x": -15.5,
+      "z": 13
+    },
+    {
+      "zone": "corridor",
+      "x": 22.5,
+      "z": -6
+    },
+    {
+      "zone": "corridor",
+      "x": 15.5,
+      "z": -2
+    },
+    {
+      "zone": "corridor",
+      "x": 22.5,
+      "z": 5
+    },
+    {
+      "zone": "corridor",
+      "x": 15.5,
+      "z": 13
+    },
+    {
+      "zone": "generator",
+      "x": -8,
+      "z": -14
+    },
+    {
+      "zone": "generator",
+      "x": 8,
+      "z": -14
+    },
+    {
+      "zone": "generator",
+      "x": -8,
+      "z": -3.5
+    },
+    {
+      "zone": "generator",
+      "x": 8,
+      "z": -3.5
+    },
+    {
+      "zone": "generator",
+      "x": 0,
+      "z": -18
+    }
+  ],
+  "weapons": {
+    "m1911": {
+      "id": "m1911",
+      "name": "M1911",
+      "papName": "Mustang & Sally",
+      "weaponClass": "pistol",
+      "fireMode": "semi",
+      "damage": 25,
+      "papDamage": 240,
+      "headshotMultiplier": 1.8,
+      "rpm": 420,
+      "papRpm": 480,
+      "magSize": 8,
+      "papMagSize": 12,
+      "maxReserve": 80,
+      "papMaxReserve": 60,
+      "reloadTime": 1.65,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 1,
+      "hipSpread": 0.028,
+      "adsSpread": 0.008,
+      "adsFov": 65,
+      "recoilPitch": 0.022,
+      "recoilYaw": 0.008,
+      "moveSpeedMult": 1,
+      "range": 55,
+      "papSplashRadius": 3.4,
+      "papSplashDamage": 900,
+      "knockbackForce": 0,
+      "inMysteryBox": false,
+      "boxWeight": 0,
+      "colorAccent": 9741240
+    },
+    "m14": {
+      "id": "m14",
+      "name": "M14",
+      "papName": "Mnesia",
+      "weaponClass": "rifle",
+      "fireMode": "semi",
+      "damage": 105,
+      "papDamage": 265,
+      "headshotMultiplier": 2.6,
+      "rpm": 360,
+      "papRpm": 430,
+      "magSize": 8,
+      "papMagSize": 16,
+      "maxReserve": 96,
+      "papMaxReserve": 192,
+      "reloadTime": 2.1,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.042,
+      "adsSpread": 0.004,
+      "adsFov": 56,
+      "recoilPitch": 0.036,
+      "recoilYaw": 0.009,
+      "moveSpeedMult": 0.96,
+      "range": 85,
+      "inMysteryBox": false,
+      "boxWeight": 0,
+      "wallCost": 500,
+      "colorAccent": 8736014
+    },
+    "olympia": {
+      "id": "olympia",
+      "name": "Olympia",
+      "papName": "Hades",
+      "weaponClass": "shotgun",
+      "fireMode": "semi",
+      "damage": 55,
+      "papDamage": 125,
+      "headshotMultiplier": 1.5,
+      "rpm": 220,
+      "papRpm": 280,
+      "magSize": 2,
+      "papMagSize": 2,
+      "maxReserve": 38,
+      "papMaxReserve": 60,
+      "reloadTime": 2,
+      "pellets": 8,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.088,
+      "adsSpread": 0.056,
+      "adsFov": 62,
+      "recoilPitch": 0.068,
+      "recoilYaw": 0.018,
+      "moveSpeedMult": 0.97,
+      "range": 22,
+      "knockbackForce": 5.5,
+      "inMysteryBox": false,
+      "boxWeight": 0,
+      "wallCost": 500,
+      "colorAccent": 8138002
+    },
+    "mp40": {
+      "id": "mp40",
+      "name": "MP40",
+      "papName": "The Afterburner",
+      "weaponClass": "smg",
+      "fireMode": "auto",
+      "damage": 95,
+      "papDamage": 215,
+      "headshotMultiplier": 2,
+      "rpm": 535,
+      "papRpm": 625,
+      "magSize": 32,
+      "papMagSize": 64,
+      "maxReserve": 192,
+      "papMaxReserve": 256,
+      "reloadTime": 2.05,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.03,
+      "adsSpread": 0.008,
+      "adsFov": 60,
+      "recoilPitch": 0.015,
+      "recoilYaw": 0.008,
+      "moveSpeedMult": 0.99,
+      "range": 55,
+      "inMysteryBox": true,
+      "boxWeight": 8,
+      "wallCost": 1000,
+      "colorAccent": 6583435
+    },
+    "stakeout": {
+      "id": "stakeout",
+      "name": "Stakeout",
+      "papName": "Raid",
+      "weaponClass": "shotgun",
+      "fireMode": "semi",
+      "damage": 62,
+      "papDamage": 140,
+      "headshotMultiplier": 1.5,
+      "rpm": 92,
+      "papRpm": 125,
+      "magSize": 6,
+      "papMagSize": 10,
+      "maxReserve": 54,
+      "papMaxReserve": 80,
+      "reloadTime": 2.4,
+      "pellets": 8,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.082,
+      "adsSpread": 0.048,
+      "adsFov": 62,
+      "recoilPitch": 0.074,
+      "recoilYaw": 0.02,
+      "moveSpeedMult": 0.95,
+      "range": 25,
+      "knockbackForce": 8.5,
+      "inMysteryBox": true,
+      "boxWeight": 7,
+      "wallCost": 1500,
+      "colorAccent": 10105874
+    },
+    "ak74u": {
+      "id": "ak74u",
+      "name": "AK-74u",
+      "papName": "AK-74fu2",
+      "weaponClass": "smg",
+      "fireMode": "auto",
+      "damage": 105,
+      "papDamage": 235,
+      "headshotMultiplier": 2,
+      "rpm": 700,
+      "papRpm": 780,
+      "magSize": 20,
+      "papMagSize": 40,
+      "maxReserve": 160,
+      "papMaxReserve": 280,
+      "reloadTime": 1.95,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.036,
+      "adsSpread": 0.009,
+      "adsFov": 58,
+      "recoilPitch": 0.02,
+      "recoilYaw": 0.011,
+      "moveSpeedMult": 0.98,
+      "range": 60,
+      "inMysteryBox": true,
+      "boxWeight": 8,
+      "wallCost": 1200,
+      "colorAccent": 11817737
+    },
+    "stg44": {
+      "id": "stg44",
+      "name": "STG-44",
+      "papName": "Spatz-447+",
+      "weaponClass": "rifle",
+      "fireMode": "auto",
+      "damage": 115,
+      "papDamage": 250,
+      "headshotMultiplier": 2.2,
+      "rpm": 585,
+      "papRpm": 680,
+      "magSize": 30,
+      "papMagSize": 60,
+      "maxReserve": 180,
+      "papMaxReserve": 360,
+      "reloadTime": 2.2,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 2,
+      "hipSpread": 0.036,
+      "adsSpread": 0.006,
+      "adsFov": 54,
+      "recoilPitch": 0.017,
+      "recoilYaw": 0.008,
+      "moveSpeedMult": 0.95,
+      "range": 75,
+      "inMysteryBox": true,
+      "boxWeight": 8,
+      "wallCost": 1200,
+      "colorAccent": 7877903
+    },
+    "rpk": {
+      "id": "rpk",
+      "name": "RPK",
+      "papName": "R115 Resonator",
+      "weaponClass": "lmg",
+      "fireMode": "auto",
+      "damage": 145,
+      "papDamage": 310,
+      "headshotMultiplier": 2.2,
+      "rpm": 720,
+      "papRpm": 820,
+      "magSize": 80,
+      "papMagSize": 120,
+      "maxReserve": 320,
+      "papMaxReserve": 480,
+      "reloadTime": 3.6,
+      "pellets": 1,
+      "penetration": 2,
+      "papPenetration": 3,
+      "hipSpread": 0.056,
+      "adsSpread": 0.011,
+      "adsFov": 56,
+      "recoilPitch": 0.022,
+      "recoilYaw": 0.012,
+      "moveSpeedMult": 0.87,
+      "range": 85,
+      "inMysteryBox": true,
+      "boxWeight": 10,
+      "colorAccent": 9584654
+    },
+    "galil": {
+      "id": "galil",
+      "name": "Galil",
+      "papName": "Lamentation",
+      "weaponClass": "rifle",
+      "fireMode": "auto",
+      "damage": 140,
+      "papDamage": 320,
+      "headshotMultiplier": 2.3,
+      "rpm": 750,
+      "papRpm": 850,
+      "magSize": 35,
+      "papMagSize": 45,
+      "maxReserve": 315,
+      "papMaxReserve": 490,
+      "reloadTime": 2.35,
+      "pellets": 1,
+      "penetration": 2,
+      "papPenetration": 3,
+      "hipSpread": 0.034,
+      "adsSpread": 0.0045,
+      "adsFov": 52,
+      "recoilPitch": 0.016,
+      "recoilYaw": 0.007,
+      "moveSpeedMult": 0.94,
+      "range": 85,
+      "inMysteryBox": true,
+      "boxWeight": 11,
+      "colorAccent": 4674921
+    },
+    "l96a1": {
+      "id": "l96a1",
+      "name": "L96A1",
+      "papName": "L115 Isolator",
+      "weaponClass": "sniper",
+      "fireMode": "semi",
+      "damage": 650,
+      "papDamage": 1600,
+      "headshotMultiplier": 3.2,
+      "rpm": 52,
+      "papRpm": 68,
+      "magSize": 5,
+      "papMagSize": 8,
+      "maxReserve": 45,
+      "papMaxReserve": 72,
+      "reloadTime": 2.75,
+      "pellets": 1,
+      "penetration": 4,
+      "papPenetration": 6,
+      "hipSpread": 0.075,
+      "adsSpread": 0.001,
+      "adsFov": 30,
+      "recoilPitch": 0.085,
+      "recoilYaw": 0.014,
+      "moveSpeedMult": 0.91,
+      "range": 120,
+      "knockbackForce": 4,
+      "inMysteryBox": true,
+      "boxWeight": 9,
+      "colorAccent": 4153874
+    },
+    "raygun": {
+      "id": "raygun",
+      "name": "Ray Gun",
+      "papName": "Porter's X2 Ray Gun",
+      "weaponClass": "wonder_ray",
+      "fireMode": "auto",
+      "damage": 1000,
+      "papDamage": 2200,
+      "headshotMultiplier": 1.5,
+      "rpm": 185,
+      "papRpm": 220,
+      "magSize": 20,
+      "papMagSize": 40,
+      "maxReserve": 160,
+      "papMaxReserve": 200,
+      "reloadTime": 2.45,
+      "pellets": 1,
+      "penetration": 1,
+      "papPenetration": 1,
+      "hipSpread": 0.016,
+      "adsSpread": 0.004,
+      "adsFov": 62,
+      "recoilPitch": 0.032,
+      "recoilYaw": 0.009,
+      "moveSpeedMult": 1,
+      "range": 90,
+      "splashRadius": 3.2,
+      "papSplashRadius": 4,
+      "splashDamage": 1200,
+      "papSplashDamage": 2600,
+      "knockbackForce": 5,
+      "inMysteryBox": true,
+      "boxWeight": 6,
+      "colorAccent": 14427686
+    },
+    "thundergun": {
+      "id": "thundergun",
+      "name": "Thundergun",
+      "papName": "Zeus Cannon",
+      "weaponClass": "wonder_thunder",
+      "fireMode": "semi",
+      "damage": 99999,
+      "papDamage": 199999,
+      "headshotMultiplier": 1,
+      "rpm": 60,
+      "papRpm": 72,
+      "magSize": 2,
+      "papMagSize": 4,
+      "maxReserve": 12,
+      "papMaxReserve": 24,
+      "reloadTime": 3.2,
+      "pellets": 1,
+      "penetration": 24,
+      "papPenetration": 24,
+      "hipSpread": 0.01,
+      "adsSpread": 0.005,
+      "adsFov": 64,
+      "recoilPitch": 0.11,
+      "recoilYaw": 0.02,
+      "moveSpeedMult": 0.9,
+      "range": 16,
+      "knockbackForce": 18,
+      "inMysteryBox": true,
+      "boxWeight": 5,
+      "colorAccent": 3718648
+    }
+  },
+  "mysteryBoxPool": [
+    "mp40",
+    "stakeout",
+    "ak74u",
+    "stg44",
+    "rpk",
+    "galil",
+    "l96a1",
+    "raygun",
+    "thundergun"
+  ],
+  "perks": {
+    "quick_revive": {
+      "id": "quick_revive",
+      "name": "Quick Revive",
+      "shortLabel": "QR",
+      "description": "Automatically revives you when downed in solo (max 3 uses).",
+      "cost": 500,
+      "requiresPower": false,
+      "colorHex": "#38bdf8",
+      "emissiveColor": 3718648,
+      "maxUsesSolo": 3
+    },
+    "juggernog": {
+      "id": "juggernog",
+      "name": "Juggernog",
+      "shortLabel": "JUG",
+      "description": "Greatly increases maximum health (100 → 250 HP).",
+      "cost": 2500,
+      "requiresPower": true,
+      "colorHex": "#ef4444",
+      "emissiveColor": 15680580
+    },
+    "speed_cola": {
+      "id": "speed_cola",
+      "name": "Speed Cola",
+      "shortLabel": "SPD",
+      "description": "Doubles weapon reload speed and barrier repair speed.",
+      "cost": 3000,
+      "requiresPower": true,
+      "colorHex": "#22c55e",
+      "emissiveColor": 2278750
+    },
+    "double_tap": {
+      "id": "double_tap",
+      "name": "Double Tap II",
+      "shortLabel": "DT2",
+      "description": "+33% fire rate and fires 2 rounds for every bullet spent.",
+      "cost": 2000,
+      "requiresPower": true,
+      "colorHex": "#f59e0b",
+      "emissiveColor": 16096779
+    },
+    "stamin_up": {
+      "id": "stamin_up",
+      "name": "Stamin-Up",
+      "shortLabel": "STM",
+      "description": "+18% movement speed and double sprint stamina capacity.",
+      "cost": 2000,
+      "requiresPower": true,
+      "colorHex": "#eab308",
+      "emissiveColor": 15381256
+    }
+  }
+}
