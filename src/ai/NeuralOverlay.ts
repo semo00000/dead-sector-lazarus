@@ -1,10 +1,11 @@
 import './aiStyles.css';
+import type { NeuralWeightViews } from './NeuralNet';
 import {
-  NN_HIDDEN1_SIZE,
-  NN_HIDDEN2_SIZE,
+  NN_ENCODER_SIZE,
+  NN_GRU_HIDDEN_SIZE,
+  NN_HEAD_HIDDEN_SIZE,
   NN_INPUT_SIZE,
   NN_OUTPUT_SIZE,
-  NN_RECURRENT_SIZE,
   type AIControlOutput,
   type DiscoveredTacticId,
   type GenerationLogEntry,
@@ -14,18 +15,14 @@ import {
   type TrainedBrainBundle,
 } from './types';
 
+export type { NeuralWeightViews };
+
 export interface NeuralOverlayCallbacks {
   onSelectBrain(brainId: string): void;
   onSetSimSpeed(speed: number): void;
   onToggleAIPilot(): void;
   onEvolveGeneration(): void;
   onToggleAutoEvolve(): void;
-}
-
-export interface NeuralWeightViews {
-  w1: Float32Array;
-  w2: Float32Array;
-  w3: Float32Array;
 }
 
 interface TacticDisplayMeta {
@@ -73,7 +70,12 @@ const SIM_SPEEDS: readonly number[] = [1, 2, 4];
 const NET_REDRAW_INTERVAL_MS = 40; // ~25 Hz canvas refresh (<0.3ms/frame average)
 const TACTIC_HOLD_MS = 480; // Keeps fast transient tactics legible without flicker
 const MAX_TOP_EDGES = 56;
-const L1_IN_SIZE = NN_INPUT_SIZE + NN_RECURRENT_SIZE;
+
+// Downsampled visual column sizes for crisp 344x196 canvas readability (zero-GC)
+const VIS_IN_COUNT = 32; // 64 sensors pooled 2:1 into 5 clear tactical banks
+const VIS_ENC_COUNT = 24; // 128 encoder units pooled
+const VIS_GRU_COUNT = 24; // 128 GRU recurrent state units pooled
+const VIS_HEAD_COUNT = 16; // 64 head units pooled
 
 type ChartMode = 'fitness' | 'combat';
 
@@ -122,19 +124,24 @@ export class NeuralOverlay {
   private netDpr = 1;
 
   // Precomputed node positions (recomputed only when canvas logical size changes)
-  private readonly posInX = new Float32Array(L1_IN_SIZE);
-  private readonly posInY = new Float32Array(L1_IN_SIZE);
-  private readonly posH1X = new Float32Array(NN_HIDDEN1_SIZE);
-  private readonly posH1Y = new Float32Array(NN_HIDDEN1_SIZE);
-  private readonly posH2X = new Float32Array(NN_HIDDEN2_SIZE);
-  private readonly posH2Y = new Float32Array(NN_HIDDEN2_SIZE);
+  private readonly posInX = new Float32Array(VIS_IN_COUNT);
+  private readonly posInY = new Float32Array(VIS_IN_COUNT);
+  private readonly posEncX = new Float32Array(VIS_ENC_COUNT);
+  private readonly posEncY = new Float32Array(VIS_ENC_COUNT);
+  private readonly posGruX = new Float32Array(VIS_GRU_COUNT);
+  private readonly posGruY = new Float32Array(VIS_GRU_COUNT);
+  private readonly posHeadX = new Float32Array(VIS_HEAD_COUNT);
+  private readonly posHeadY = new Float32Array(VIS_HEAD_COUNT);
   private readonly posOutX = new Float32Array(NN_OUTPUT_SIZE);
   private readonly posOutY = new Float32Array(NN_OUTPUT_SIZE);
   private layoutCachedW = 0;
   private layoutCachedH = 0;
 
-  // Pre-allocated scratch buffers for zero-GC top-K synaptic selection & L1 concat
-  private readonly l1InputBuf = new Float32Array(L1_IN_SIZE);
+  // Pre-allocated pooled activation & top-K synapse scratch buffers (zero-GC)
+  private readonly visInBuf = new Float32Array(VIS_IN_COUNT);
+  private readonly visEncBuf = new Float32Array(VIS_ENC_COUNT);
+  private readonly visGruBuf = new Float32Array(VIS_GRU_COUNT);
+  private readonly visHeadBuf = new Float32Array(VIS_HEAD_COUNT);
   private readonly edgeSrc = new Int16Array(MAX_TOP_EDGES);
   private readonly edgeDst = new Int16Array(MAX_TOP_EDGES);
   private readonly edgeSig = new Float32Array(MAX_TOP_EDGES);
@@ -356,7 +363,7 @@ export class NeuralOverlay {
     canvasLegend.className = 'nl-canvas-legend';
 
     const archSpan = document.createElement('span');
-    archSpan.textContent = `${NN_INPUT_SIZE}+${NN_RECURRENT_SIZE}→${NN_HIDDEN1_SIZE}→${NN_HIDDEN2_SIZE}→${NN_OUTPUT_SIZE} RNN`;
+    archSpan.textContent = `${NN_INPUT_SIZE}→${NN_ENCODER_SIZE}→GRU(${NN_GRU_HIDDEN_SIZE})→${NN_HEAD_HIDDEN_SIZE}→${NN_OUTPUT_SIZE}`;
 
     const legendKeys = document.createElement('span');
     legendKeys.className = 'nl-legend-keys';
@@ -1058,58 +1065,71 @@ export class NeuralOverlay {
     const botPad = 13;
     const usableH = Math.max(80, h - topPad - botPad);
 
-    const xIn = 29;
-    const xH1 = Math.round(w * 0.305);
-    const xH2 = Math.round(w * 0.525);
-    const xOut = Math.round(w * 0.705);
+    const xIn = 28;
+    const xEnc = Math.round(w * 0.25);
+    const xGru = Math.round(w * 0.42);
+    const xHead = Math.round(w * 0.575);
+    const xOut = Math.round(w * 0.71);
 
-    // Col 0: 32 sensory inputs (4 banks of 8 with micro-gaps) + 8 cobalt recurrent inputs at bottom
-    const memBlockH = usableH * 0.19;
-    const sensBlockH = usableH - memBlockH - 5;
-    const bankGap = 3;
-    const bankH = (sensBlockH - bankGap * 3) / 4;
-
-    for (let i = 0; i < NN_INPUT_SIZE; i++) {
-      const bank = (i / 8) | 0;
-      const inBank = i & 7;
-      const bankTop = topPad + bank * (bankH + bankGap);
-      this.posInX[i] = xIn;
-      this.posInY[i] = bankTop + ((inBank + 0.5) / 8) * bankH;
+    // Col 0: 32 pooled sensory nodes arranged across 5 banks (VIT:6, Z1-3:12, HRD:4, LDR:6, OBJ:4)
+    const bankSizes = [6, 12, 4, 6, 4];
+    const bankGap = 3.5;
+    const netSensH = usableH - bankGap * (bankSizes.length - 1);
+    let cursorY = topPad;
+    let nodeIdx = 0;
+    for (let b = 0; b < bankSizes.length; b++) {
+      const sz = bankSizes[b];
+      const bH = (sz / VIS_IN_COUNT) * netSensH;
+      for (let i = 0; i < sz; i++) {
+        this.posInX[nodeIdx] = xIn;
+        this.posInY[nodeIdx] = cursorY + ((i + 0.5) / sz) * bH;
+        nodeIdx++;
+      }
+      cursorY += bH + bankGap;
     }
 
-    const memTop = topPad + sensBlockH + 5;
-    for (let r = 0; r < NN_RECURRENT_SIZE; r++) {
-      this.posInX[NN_INPUT_SIZE + r] = xIn;
-      this.posInY[NN_INPUT_SIZE + r] = memTop + ((r + 0.5) / NN_RECURRENT_SIZE) * memBlockH;
+    // Col 1: 24 Encoder nodes
+    for (let i = 0; i < VIS_ENC_COUNT; i++) {
+      this.posEncX[i] = xEnc;
+      this.posEncY[i] = topPad + ((i + 0.5) / VIS_ENC_COUNT) * usableH;
     }
 
-    // Col 1: 32 Hidden 1 nodes
-    for (let i = 0; i < NN_HIDDEN1_SIZE; i++) {
-      this.posH1X[i] = xH1;
-      this.posH1Y[i] = topPad + ((i + 0.5) / NN_HIDDEN1_SIZE) * usableH;
+    // Col 2: 24 GRU Recurrent Memory nodes
+    for (let i = 0; i < VIS_GRU_COUNT; i++) {
+      this.posGruX[i] = xGru;
+      this.posGruY[i] = topPad + ((i + 0.5) / VIS_GRU_COUNT) * usableH;
     }
 
-    // Col 2: 24 Hidden 2 nodes — place indices 8..23 on top and recurrent 0..7 at bottom
-    // so the recurrent feedback arc neatly loops across the bottom rail to Col 0 MEM inputs!
-    const h2StdCount = NN_HIDDEN2_SIZE - NN_RECURRENT_SIZE; // 16
-    const h2RecH = usableH * 0.34;
-    const h2StdH = usableH - h2RecH - 6;
-
-    for (let i = 0; i < h2StdCount; i++) {
-      const idx = NN_RECURRENT_SIZE + i; // 8..23
-      this.posH2X[idx] = xH2;
-      this.posH2Y[idx] = topPad + ((i + 0.5) / h2StdCount) * h2StdH;
-    }
-    const h2RecTop = topPad + h2StdH + 6;
-    for (let r = 0; r < NN_RECURRENT_SIZE; r++) {
-      this.posH2X[r] = xH2;
-      this.posH2Y[r] = h2RecTop + ((r + 0.5) / NN_RECURRENT_SIZE) * h2RecH;
+    // Col 3: 16 Policy Head nodes
+    for (let i = 0; i < VIS_HEAD_COUNT; i++) {
+      this.posHeadX[i] = xHead;
+      this.posHeadY[i] = topPad + ((i + 0.5) / VIS_HEAD_COUNT) * usableH;
     }
 
-    // Col 3: 12 Output nodes (generous spacing for live motor bars on right)
+    // Col 4: 12 Output nodes (generous spacing for live motor bars on right)
     for (let i = 0; i < NN_OUTPUT_SIZE; i++) {
       this.posOutX[i] = xOut;
       this.posOutY[i] = topPad + ((i + 0.5) / NN_OUTPUT_SIZE) * usableH;
+    }
+  }
+
+  private poolSignedPeak(src: Float32Array, dst: Float32Array): void {
+    const srcLen = src.length;
+    const dstLen = dst.length;
+    for (let i = 0; i < dstLen; i++) {
+      const start = Math.floor((i * srcLen) / dstLen);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * srcLen) / dstLen));
+      let best = 0;
+      let bestAbs = -1;
+      for (let k = start; k < end && k < srcLen; k++) {
+        const v = src[k];
+        const a = Math.abs(v);
+        if (a > bestAbs) {
+          bestAbs = a;
+          best = v;
+        }
+      }
+      dst[i] = clamp(best, -1, 1);
     }
   }
 
@@ -1154,158 +1174,183 @@ export class NeuralOverlay {
     ctx.textBaseline = 'top';
     ctx.fillStyle = 'rgba(168, 159, 145, 0.68)';
     ctx.fillText('SENS', this.posInX[0], 4);
-    ctx.fillText('HID 1', this.posH1X[0], 4);
-    ctx.fillText('HID 2', this.posH2X[0], 4);
+    ctx.fillText('ENC', this.posEncX[0], 4);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+    ctx.fillText('GRU', this.posGruX[0], 4);
+    ctx.fillStyle = 'rgba(168, 159, 145, 0.68)';
+    ctx.fillText('HEAD', this.posHeadX[0], 4);
     ctx.fillText('MOTOR', this.posOutX[0] + 34, 4);
 
     // Sensor bank micro-labels on far left
-    ctx.font = '700 7px "JetBrains Mono", Consolas, monospace';
+    ctx.font = '700 6.5px "JetBrains Mono", Consolas, monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const bankLabels = ['VIT', 'THR', 'LDR', 'OBJ'];
-    ctx.fillStyle = 'rgba(168, 159, 145, 0.56)';
-    for (let b = 0; b < 4; b++) {
-      const midY = (this.posInY[b * 8] + this.posInY[b * 8 + 7]) * 0.5;
-      ctx.fillText(bankLabels[b], 4, midY);
+    const bankRanges: ReadonlyArray<[string, number, number]> = [
+      ['VIT', 0, 5],
+      ['Z1-3', 6, 17],
+      ['HRD', 18, 21],
+      ['LDR', 22, 27],
+      ['OBJ', 28, 31],
+    ];
+    ctx.fillStyle = 'rgba(168, 159, 145, 0.58)';
+    for (let b = 0; b < bankRanges.length; b++) {
+      const [label, sIdx, eIdx] = bankRanges[b];
+      const midY = (this.posInY[sIdx] + this.posInY[eIdx]) * 0.5;
+      ctx.fillText(label, 3, midY);
     }
-    const memInMidY = (this.posInY[NN_INPUT_SIZE] + this.posInY[L1_IN_SIZE - 1]) * 0.5;
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.88)';
-    ctx.fillText('MEM', 4, memInMidY);
 
-    // 3. Highlight Box around H2 Recurrent Memory Nodes (indices 0..7) + Elman Feedback Arc
-    const recTopY = this.posH2Y[0] - 5;
-    const recBotY = this.posH2Y[NN_RECURRENT_SIZE - 1] + 5;
-    const xH2 = this.posH2X[0];
-    const xIn = this.posInX[0];
+    // 3. Highlight Box around GRU Recurrent Memory Column + Self-Recurrent Feedback Arc
+    const gruTopY = this.posGruY[0] - 5;
+    const gruBotY = this.posGruY[VIS_GRU_COUNT - 1] + 5;
+    const xGru = this.posGruX[0];
 
     ctx.fillStyle = 'rgba(56, 189, 248, 0.065)';
-    ctx.fillRect(xH2 - 8, recTopY, 16, recBotY - recTopY);
+    ctx.fillRect(xGru - 7, gruTopY, 14, gruBotY - gruTopY);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(xH2 - 8.5, recTopY + 0.5, 17, recBotY - recTopY - 1);
+    ctx.strokeRect(xGru - 7.5, gruTopY + 0.5, 15, gruBotY - gruTopY - 1);
 
-    // Elman Recurrent Feedback Arc along bottom rail from H2[0..7] -> In[32..39]
-    const arcStartX = xH2;
-    const arcStartY = recBotY + 1;
-    const arcEndX = xIn;
-    const arcEndY = this.posInY[L1_IN_SIZE - 1] + 3;
-    const arcCtrlY = h - 2;
-
+    // GRU self-recurrent temporal feedback loop along bottom rail
+    const arcY = gruBotY + 1;
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.46)';
     ctx.lineWidth = 1.1;
-    ctx.setLineDash([3, 3]);
+    ctx.setLineDash([3, 2]);
     ctx.beginPath();
-    ctx.moveTo(arcStartX, arcStartY);
-    ctx.quadraticCurveTo((arcStartX + arcEndX) * 0.5, arcCtrlY, arcEndX, arcEndY);
+    ctx.moveTo(xGru + 6, arcY);
+    ctx.quadraticCurveTo(xGru, h - 1, xGru - 6, arcY);
     ctx.stroke();
     ctx.restore();
 
-    // Animated traveling cobalt pulse along recurrent loop when live
+    // Animated traveling cobalt pulse along GRU recurrent loop when live
     const act: NeuralActivations | null = telemetry?.activations ?? null;
     if (act && telemetry?.enabled) {
       const t = this.pulsePhase;
       const omt = 1 - t;
-      const midX = (arcStartX + arcEndX) * 0.5;
-      const px = omt * omt * arcStartX + 2 * omt * t * midX + t * t * arcEndX;
-      const py = omt * omt * arcStartY + 2 * omt * t * arcCtrlY + t * t * arcEndY;
+      const px = omt * omt * (xGru + 6) + 2 * omt * t * xGru + t * t * (xGru - 6);
+      const py = omt * omt * arcY + 2 * omt * t * (h - 1) + t * t * arcY;
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath();
-      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.arc(px, py, 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 4. Draw Top Strongest Active Synapses (if activations available)
+    // 4. Pool activations & draw Top Strongest Active Synapses
     if (act) {
-      // Populate L1 concat input buffer (32 inputs + 8 recurrent)
-      const inpLen = Math.min(act.inputs.length, NN_INPUT_SIZE);
-      for (let i = 0; i < inpLen; i++) {
-        this.l1InputBuf[i] = act.inputs[i];
-      }
-      const recLen = Math.min(act.recurrent.length, NN_RECURRENT_SIZE);
-      for (let r = 0; r < recLen; r++) {
-        this.l1InputBuf[NN_INPUT_SIZE + r] = act.recurrent[r];
-      }
+      this.poolSignedPeak(act.inputs, this.visInBuf);
+      this.poolSignedPeak(act.encoder, this.visEncBuf);
+      this.poolSignedPeak(act.gruHidden, this.visGruBuf);
+      this.poolSignedPeak(act.headHidden, this.visHeadBuf);
 
       this.drawLayerSynapses(
         ctx,
-        this.l1InputBuf,
-        act.hidden1,
-        L1_IN_SIZE,
-        NN_HIDDEN1_SIZE,
-        weights?.w1,
+        this.visInBuf,
+        this.visEncBuf,
+        VIS_IN_COUNT,
+        VIS_ENC_COUNT,
+        weights?.encW,
+        NN_INPUT_SIZE,
+        NN_ENCODER_SIZE,
         this.posInX,
         this.posInY,
-        this.posH1X,
-        this.posH1Y,
-        52,
-        true,
+        this.posEncX,
+        this.posEncY,
+        42,
         false
       );
 
       this.drawLayerSynapses(
         ctx,
-        act.hidden1,
-        act.hidden2,
-        NN_HIDDEN1_SIZE,
-        NN_HIDDEN2_SIZE,
-        weights?.w2,
-        this.posH1X,
-        this.posH1Y,
-        this.posH2X,
-        this.posH2Y,
-        42,
-        false,
+        this.visEncBuf,
+        this.visGruBuf,
+        VIS_ENC_COUNT,
+        VIS_GRU_COUNT,
+        weights?.gruWih,
+        NN_ENCODER_SIZE,
+        NN_GRU_HIDDEN_SIZE,
+        this.posEncX,
+        this.posEncY,
+        this.posGruX,
+        this.posGruY,
+        40,
         true
       );
 
       this.drawLayerSynapses(
         ctx,
-        act.hidden2,
+        this.visGruBuf,
+        this.visHeadBuf,
+        VIS_GRU_COUNT,
+        VIS_HEAD_COUNT,
+        weights?.head1W,
+        NN_GRU_HIDDEN_SIZE,
+        NN_HEAD_HIDDEN_SIZE,
+        this.posGruX,
+        this.posGruY,
+        this.posHeadX,
+        this.posHeadY,
+        34,
+        true
+      );
+
+      this.drawLayerSynapses(
+        ctx,
+        this.visHeadBuf,
         act.outputs,
-        NN_HIDDEN2_SIZE,
+        VIS_HEAD_COUNT,
         NN_OUTPUT_SIZE,
-        weights?.w3,
-        this.posH2X,
-        this.posH2Y,
+        weights?.head2W,
+        NN_HEAD_HIDDEN_SIZE,
+        NN_OUTPUT_SIZE,
+        this.posHeadX,
+        this.posHeadY,
         this.posOutX,
         this.posOutY,
-        32,
-        false,
+        28,
         false
       );
     }
 
-    // 5. Draw Neurons for all 4 layers
+    // 5. Draw Neurons for all 5 columns
     this.drawNeuronColumn(
       ctx,
       this.posInX,
       this.posInY,
-      L1_IN_SIZE,
-      act ? this.l1InputBuf : null,
+      VIS_IN_COUNT,
+      act ? this.visInBuf : null,
       1.85,
-      NN_INPUT_SIZE,
-      L1_IN_SIZE
-    );
-    this.drawNeuronColumn(
-      ctx,
-      this.posH1X,
-      this.posH1Y,
-      NN_HIDDEN1_SIZE,
-      act?.hidden1 ?? null,
-      2.1,
       -1,
       -1
     );
     this.drawNeuronColumn(
       ctx,
-      this.posH2X,
-      this.posH2Y,
-      NN_HIDDEN2_SIZE,
-      act?.hidden2 ?? null,
-      2.55,
+      this.posEncX,
+      this.posEncY,
+      VIS_ENC_COUNT,
+      act ? this.visEncBuf : null,
+      2.0,
+      -1,
+      -1
+    );
+    this.drawNeuronColumn(
+      ctx,
+      this.posGruX,
+      this.posGruY,
+      VIS_GRU_COUNT,
+      act ? this.visGruBuf : null,
+      2.2,
       0,
-      NN_RECURRENT_SIZE
+      VIS_GRU_COUNT
+    );
+    this.drawNeuronColumn(
+      ctx,
+      this.posHeadX,
+      this.posHeadY,
+      VIS_HEAD_COUNT,
+      act ? this.visHeadBuf : null,
+      2.2,
+      -1,
+      -1
     );
     this.drawOutputNeuronsAndBars(ctx, act?.outputs ?? null, telemetry?.control ?? null, w);
 
@@ -1332,16 +1377,17 @@ export class NeuralOverlay {
     srcCount: number,
     dstCount: number,
     weights: Float32Array | undefined,
+    fullSrcCount: number,
+    fullDstCount: number,
     srcX: Float32Array,
     srcY: Float32Array,
     dstX: Float32Array,
     dstY: Float32Array,
     maxEdges: number,
-    markSrcRecurrent: boolean,
-    markDstRecurrent: boolean
+    isMemoryLayer: boolean
   ): void {
     const k = Math.min(maxEdges, MAX_TOP_EDGES);
-    const hasWeights = weights !== undefined && weights.length >= dstCount * srcCount;
+    const hasWeights = weights !== undefined && weights.length >= fullDstCount * fullSrcCount;
 
     let count = 0;
     let minIdx = 0;
@@ -1351,24 +1397,22 @@ export class NeuralOverlay {
     for (let d = 0; d < dstCount; d++) {
       const dstVal = d < dstActs.length ? dstActs[d] : 0;
       const dstBoost = 0.42 + 0.58 * Math.abs(dstVal);
-      const rowOff = d * srcCount;
+      const fullD = Math.min(fullDstCount - 1, Math.floor((d * fullDstCount) / dstCount));
+      const rowOff = fullD * fullSrcCount;
 
       for (let s = 0; s < srcCount; s++) {
         const srcVal = s < srcActs.length ? srcActs[s] : 0;
-        if (Math.abs(srcVal) < 0.025) continue;
+        if (Math.abs(srcVal) < 0.03) continue;
 
-        const raw = hasWeights ? weights[rowOff + s] * srcVal : srcVal * dstVal;
+        const fullS = Math.min(fullSrcCount - 1, Math.floor((s * fullSrcCount) / srcCount));
+        const raw = hasWeights ? weights[rowOff + fullS] * srcVal : srcVal * dstVal;
         const sig = raw * dstBoost;
         const absSig = Math.abs(sig);
         if (absSig < 0.02) continue;
 
         if (absSig > maxAbs) maxAbs = absSig;
 
-        const isMem =
-          (markSrcRecurrent && s >= NN_INPUT_SIZE) ||
-          (markDstRecurrent && d < NN_RECURRENT_SIZE)
-            ? 1
-            : 0;
+        const isMem = isMemoryLayer ? 1 : 0;
 
         if (count < k) {
           this.edgeSrc[count] = s;
@@ -1388,7 +1432,6 @@ export class NeuralOverlay {
           this.edgeAbs[minIdx] = absSig;
           this.edgeIsMem[minIdx] = isMem;
 
-          // Re-scan tiny fixed buffer for new minimum
           let newMin = this.edgeAbs[0];
           let newIdx = 0;
           for (let m = 1; m < k; m++) {
@@ -1405,7 +1448,6 @@ export class NeuralOverlay {
 
     if (count === 0) return;
 
-    // Batched drawing across 3 intensity tiers x 3 color families = max 9 stroke() calls!
     const invMax = 1 / maxAbs;
     const tiers: ReadonlyArray<{ lo: number; hi: number; lw: number; alpha: number }> = [
       { lo: 0, hi: 0.42, lw: 0.65, alpha: 0.22 },
@@ -1417,7 +1459,6 @@ export class NeuralOverlay {
       const tier = tiers[t];
       ctx.lineWidth = tier.lw;
 
-      // 0 = positive emerald, 1 = positive cobalt (recurrent), 2 = negative crimson
       for (let colorKind = 0; colorKind < 3; colorKind++) {
         let drawnAny = false;
         ctx.beginPath();

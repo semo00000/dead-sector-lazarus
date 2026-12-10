@@ -50,6 +50,7 @@ import { TRAINED_BRAINS } from '../ai/trainedBrains';
 import { evaluateBrain } from '../ai/HeadlessSim';
 import { NeuralOverlay } from '../ai/NeuralOverlay';
 import {
+  AI_DECISION_DT,
   NN_INPUT_SIZE,
   type AIControlOutput,
   type DiscoveredTacticId,
@@ -179,6 +180,11 @@ export class GameEngine {
   private aiSimSpeed = 1;
   private aiDecisionAccum = 0;
   private lastAiControl: AIControlOutput | null = null;
+  private smoothedAiControl: AIControlOutput | null = null;
+  private aiPrevPx = 0;
+  private aiPrevPz = 12;
+  private aiStuckLevel = 0;
+  private aiZombieVelCache = new Map<number, { x: number; z: number; vx: number; vz: number }>();
   private lastAiTactics: DiscoveredTacticId[] = [];
   private lastAiThought = 'Neural Pilot Standby';
   private liveGenCount = 0;
@@ -257,7 +263,6 @@ export class GameEngine {
       ...TRAINED_BRAINS,
       milestones: TRAINED_BRAINS.milestones.map((m) => ({
         ...m,
-        params: [...m.params],
         metrics: { ...m.metrics },
       })),
       history: TRAINED_BRAINS.history.map((h) => ({ ...h })),
@@ -435,6 +440,11 @@ export class GameEngine {
     this.aiPilotEnabled = withAI;
     this.aiDecisionAccum = 0;
     this.lastAiControl = null;
+    this.smoothedAiControl = null;
+    this.aiPrevPx = MAP_DATA.playerSpawn.x;
+    this.aiPrevPz = MAP_DATA.playerSpawn.z;
+    this.aiStuckLevel = 0;
+    this.aiZombieVelCache.clear();
     this.lastAiTactics = [];
     this.lastAiThought = withAI
       ? `${this.activeBrainMeta.name} deployed — scanning perimeter`
@@ -486,6 +496,12 @@ export class GameEngine {
       this.playerController.exitPointerLock();
       this.neuralNet.resetMemory();
       this.aiDecisionAccum = 0;
+      this.lastAiControl = null;
+      this.smoothedAiControl = null;
+      this.aiPrevPx = this.playerController.state.position.x;
+      this.aiPrevPz = this.playerController.state.position.z;
+      this.aiStuckLevel = 0;
+      this.aiZombieVelCache.clear();
       this.lastAiThought = `${this.activeBrainMeta.name} assuming control`;
       this.pushAnnouncement({
         title: 'NEURAL PILOT ENGAGED',
@@ -496,6 +512,7 @@ export class GameEngine {
     } else {
       this.aiSimSpeed = 1;
       this.lastAiControl = null;
+      this.smoothedAiControl = null;
       this.lastAiTactics = [];
       this.lastAiThought = 'Human Takeover — press [TAB] to return to AI';
       this.pushAnnouncement({
@@ -608,8 +625,13 @@ export class GameEngine {
     const interactables: SensorWorldSnapshot['interactables'] = [];
 
     // Doors connecting an unlocked zone to a locked zone
-    for (const door of this.builtMap.doors) {
-      if (door.isOpen) continue;
+    let doorMask = 0;
+    for (let dIdx = 0; dIdx < this.builtMap.doors.length; dIdx++) {
+      const door = this.builtMap.doors[dIdx];
+      if (door.isOpen) {
+        doorMask |= 1 << dIdx;
+        continue;
+      }
       const [zA, zB] = door.def.connects;
       const aOpen = this.unlockedZones.has(zA);
       const bOpen = this.unlockedZones.has(zB);
@@ -620,6 +642,8 @@ export class GameEngine {
           cost: door.def.cost,
           priority: !this.powerOn ? 0.85 : 0.55,
           canUseNow: true,
+          zone: aOpen ? zA : zB,
+          doorIndex: dIdx,
         });
       }
     }
@@ -632,6 +656,7 @@ export class GameEngine {
         cost: 0,
         priority: 1.0,
         canUseNow: true,
+        zone: MAP_DATA.powerSwitch.zone,
       });
     }
 
@@ -649,6 +674,7 @@ export class GameEngine {
         cost: spec.cost,
         priority: prio,
         canUseNow: true,
+        zone: pm.zone,
       });
     }
 
@@ -662,8 +688,9 @@ export class GameEngine {
           x: MAP_DATA.packAPunch.x,
           z: MAP_DATA.packAPunch.z,
           cost: this.interactables.packAPunch.state === 'ready' ? 0 : MAP_DATA.packAPunch.cost,
-          priority: 0.95,
+          priority: this.interactables.packAPunch.state === 'ready' ? 0.99 : 0.95,
           canUseNow: true,
+          zone: MAP_DATA.packAPunch.zone,
         });
       }
     }
@@ -681,6 +708,7 @@ export class GameEngine {
           cost,
           priority: owned ? 0.55 : p.weapons.length < 2 ? 0.78 : 0.45,
           canUseNow: true,
+          zone: wb.zone,
         });
       }
     }
@@ -697,8 +725,9 @@ export class GameEngine {
             x: boxPos.x,
             z: boxPos.z,
             cost: boxReady ? 0 : this.powerUpManager.isActive('fire_sale') ? 10 : 950,
-            priority: boxReady ? 0.98 : 0.72,
+            priority: boxReady ? 0.99 : 0.72,
             canUseNow: true,
+            zone: boxZone,
           });
         }
       }
@@ -712,18 +741,78 @@ export class GameEngine {
           x: b.def.insidePos.x,
           z: b.def.insidePos.z,
           cost: 0,
-          priority: 0.35,
+          priority: 0.2,
           canUseNow: true,
+          zone: b.def.zone,
         });
       }
+    }
+
+    // Check if alternate weapon slot has usable ammo
+    let altWeaponHasAmmo = false;
+    for (let i = 0; i < p.weapons.length; i++) {
+      if (i !== p.activeWeaponIndex && p.weapons[i].ammoInMag + p.weapons[i].reserveAmmo > 0) {
+        altWeaponHasAmmo = true;
+        break;
+      }
+    }
+
+    // Compute per-zombie actual horizontal velocities over 20 Hz ticks
+    const activeIds = new Set<number>();
+    const zSnaps: SensorWorldSnapshot['zombies'] = [];
+    for (const z of this.zombieManager.zombies) {
+      const alive = z.state !== 'dying' && !z.countedDead;
+      if (!alive) continue;
+      activeIds.add(z.id);
+      const prev = this.aiZombieVelCache.get(z.id);
+      let zvx = 0;
+      let zvz = 0;
+      if (prev) {
+        zvx = (z.position.x - prev.x) / AI_DECISION_DT;
+        zvz = (z.position.z - prev.z) / AI_DECISION_DT;
+        prev.x = z.position.x;
+        prev.z = z.position.z;
+        prev.vx = zvx;
+        prev.vz = zvz;
+      } else {
+        this.aiZombieVelCache.set(z.id, { x: z.position.x, z: z.position.z, vx: 0, vz: 0 });
+      }
+      const headY =
+        z.kind === 'hellhound'
+          ? z.position.y + 0.72
+          : z.kind === 'crawler'
+            ? z.position.y + 0.44
+            : z.kind === 'brute'
+              ? z.position.y + 2.08
+              : z.position.y + 1.64;
+      zSnaps.push({
+        x: z.position.x,
+        y: z.position.y,
+        z: z.position.z,
+        vx: zvx,
+        vz: zvz,
+        speed: z.speed,
+        headY,
+        bodyRadius: z.bodyRadius,
+        alive: true,
+        isCrawler: z.kind === 'crawler',
+        isHellhound: z.kind === 'hellhound',
+      });
+    }
+    for (const id of this.aiZombieVelCache.keys()) {
+      if (!activeIds.has(id)) this.aiZombieVelCache.delete(id);
     }
 
     return {
       playerX: p.position.x,
       playerY: p.position.y,
       playerZ: p.position.z,
+      playerVx: p.velocity.x,
+      playerVz: p.velocity.z,
       playerYaw: p.yaw,
       playerPitch: p.pitch,
+      stuckLevel: this.aiStuckLevel,
+      doorMask,
       hp: p.hp,
       maxHp: p.maxHp,
       stamina: p.stamina,
@@ -738,19 +827,13 @@ export class GameEngine {
       maxGrenades: p.maxGrenades,
       hasJuggernog: p.perks.has('juggernog'),
       powerOn: this.powerOn,
+      activeWeaponId: activeWeapon.id,
+      activeWeaponUpgraded: activeWeapon.upgraded,
+      altWeaponHasAmmo,
       unlockedZones: this.unlockedZones,
       ownedPerks: p.perks,
       weapons: p.weapons.map((w) => ({ id: w.id, upgraded: w.upgraded })),
-      zombies: this.zombieManager.zombies.map((z) => ({
-        x: z.position.x,
-        y: z.position.y,
-        z: z.position.z,
-        headY: z.position.y + z.bodyHeight * 0.85,
-        bodyRadius: z.bodyRadius,
-        alive: z.state !== 'dying',
-        isCrawler: z.kind === 'crawler',
-        isHellhound: z.kind === 'hellhound',
-      })),
+      zombies: zSnaps,
       interactables,
       powerUps: this.powerUpManager.drops.map((d) => ({
         x: d.position.x,
@@ -939,7 +1022,8 @@ export class GameEngine {
 
     const colliders = getActiveColliders(this.builtMap);
 
-    // Live Neural Network Pilot inference at 12.5 Hz (0.08s matching HeadlessSim RNN cadence)
+    // Live Neural Network Pilot inference locked at 20 Hz (dt = 0.05s matching env_cuda.py)
+    // with smooth inter-tick continuous camera & movement interpolation
     let aiControl: AIControlOutput | undefined;
     if (this.aiPilotEnabled) {
       if (this.isAutoEvolving) {
@@ -951,8 +1035,27 @@ export class GameEngine {
       }
 
       this.aiDecisionAccum += dt;
-      if (!this.lastAiControl || this.aiDecisionAccum >= 0.08) {
-        this.aiDecisionAccum = this.aiDecisionAccum >= 0.08 ? this.aiDecisionAccum - 0.08 : 0;
+      if (!this.lastAiControl || this.aiDecisionAccum >= AI_DECISION_DT) {
+        const hadPrev = this.lastAiControl !== null;
+        this.aiDecisionAccum =
+          this.aiDecisionAccum >= AI_DECISION_DT
+            ? Math.min(this.aiDecisionAccum - AI_DECISION_DT, AI_DECISION_DT)
+            : 0;
+
+        // Update exact 20 Hz stuck detector matching env_cuda.py & HeadlessSim.ts
+        const ps = this.playerController.state;
+        if (hadPrev && this.lastAiControl) {
+          const disp = Math.hypot(ps.position.x - this.aiPrevPx, ps.position.z - this.aiPrevPz);
+          const cmdMag = Math.hypot(this.lastAiControl.moveForward, this.lastAiControl.moveStrafe);
+          if (cmdMag > 0.25 && disp / AI_DECISION_DT < 0.8) {
+            this.aiStuckLevel = Math.min(1.0, this.aiStuckLevel + AI_DECISION_DT * 1.2);
+          } else {
+            this.aiStuckLevel = Math.max(0.0, this.aiStuckLevel - AI_DECISION_DT * 2.5);
+          }
+        }
+        this.aiPrevPx = ps.position.x;
+        this.aiPrevPz = ps.position.z;
+
         const snap = this.buildSensorSnapshot();
         extractSensors(snap, colliders, this.sensorBuf);
         const outputs = this.neuralNet.forward(this.sensorBuf);
@@ -961,7 +1064,32 @@ export class GameEngine {
         this.lastAiTactics = detected.tactics;
         this.lastAiThought = detected.thought;
       }
-      aiControl = this.lastAiControl;
+
+      // Smooth continuous camera/movement interpolation between 20 Hz ticks (crisp discrete triggers)
+      if (this.lastAiControl) {
+        if (!this.smoothedAiControl) {
+          this.smoothedAiControl = { ...this.lastAiControl };
+        } else {
+          const blend = 1 - Math.exp(-34 * dt);
+          this.smoothedAiControl.moveForward +=
+            (this.lastAiControl.moveForward - this.smoothedAiControl.moveForward) * blend;
+          this.smoothedAiControl.moveStrafe +=
+            (this.lastAiControl.moveStrafe - this.smoothedAiControl.moveStrafe) * blend;
+          this.smoothedAiControl.turnYawRate +=
+            (this.lastAiControl.turnYawRate - this.smoothedAiControl.turnYawRate) * blend;
+          this.smoothedAiControl.aimPitchRate +=
+            (this.lastAiControl.aimPitchRate - this.smoothedAiControl.aimPitchRate) * blend;
+          this.smoothedAiControl.sprint = this.lastAiControl.sprint;
+          this.smoothedAiControl.fire = this.lastAiControl.fire;
+          this.smoothedAiControl.ads = this.lastAiControl.ads;
+          this.smoothedAiControl.reload = this.lastAiControl.reload;
+          this.smoothedAiControl.knife = this.lastAiControl.knife;
+          this.smoothedAiControl.interact = this.lastAiControl.interact;
+          this.smoothedAiControl.grenade = this.lastAiControl.grenade;
+          this.smoothedAiControl.switchWeapon = this.lastAiControl.switchWeapon;
+        }
+        aiControl = this.smoothedAiControl;
+      }
     }
 
     const input = this.playerController.update(dt, colliders, true, aiControl);

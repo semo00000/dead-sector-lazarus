@@ -1,7 +1,7 @@
 @echo off
-title Project Lazarus - RTX 5060 Ti CUDA Trainer Setup
+title Project Lazarus v2 - RTX 5060 Ti CUDA Recurrent PPO Setup
 echo ====================================================================
-echo   PROJECT LAZARUS // RTX 5060 Ti (Blackwell sm_120) CUDA SETUP
+echo   PROJECT LAZARUS v2 // RTX 5060 Ti (Blackwell sm_120) CUDA SETUP
 echo ====================================================================
 echo.
 cd /d "%~dp0"
@@ -19,19 +19,16 @@ pip install -r requirements.txt
 
 echo.
 echo [3/3] Verifying NVIDIA CUDA GPU...
-python -c "import torch; print('PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda, '| Available:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NONE')"
+python -c "import torch; print('PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda, '| Available:', torch.cuda.is_available(), '| Arch:', torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None, '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NONE')"
 
 echo.
 echo ====================================================================
 echo   READY! Recommended RTX 5060 Ti training commands:
 echo.
-echo   1) Resume from Gen 96 Champion with Batched CUDA ES (2,048 parallel envs):
-echo      .venv\Scripts\python.exe train_gpu.py --algo es --resume --generations 300 --pop 512 --seeds 4
+echo   1) Full 3-Stage Curriculum Recurrent PPO (2,048 parallel CUDA envs):
+echo      .venv\Scripts\python.exe train_gpu.py --ppo-envs 2048 --rollout-steps 64 --chunk-len 32
 echo.
-echo   2) Resume with Vectorized Recurrent PPO (2,048 parallel envs):
-echo      .venv\Scripts\python.exe train_gpu.py --algo ppo --resume --generations 300 --ppo-envs 2048
-echo.
-echo   3) Train brand-new Champion from scratch (Gen 1 -> Gen 500):
-echo      .venv\Scripts\python.exe train_gpu.py --algo es --generations 500 --pop 1024 --seeds 4
+echo   2) Verify 1:1 PyTorch vs TypeScript 30-step GRU & Sensor Parity:
+echo      .venv\Scripts\python.exe verify_parity.py
 echo ====================================================================
 pause

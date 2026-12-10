@@ -9,6 +9,7 @@ import type {
   Vec3,
 } from '../types';
 import type { AIControlOutput } from '../ai/types';
+import { AI_PITCH_DAMPING } from '../ai/Sensors';
 
 export interface PlayerInputFrame {
   wantsFire: boolean;
@@ -310,9 +311,9 @@ export class PlayerController {
       this.pendingLookX = 0;
       this.pendingLookY = 0;
       this.state.yaw += aiOverride.turnYawRate * safeDt;
-      // Vestibular horizon stabilization matching HeadlessSim.ts 1:1
+      // Vestibular horizon stabilization matching HeadlessSim.ts & env_cuda.py 1:1
       this.state.pitch = clamp(
-        this.state.pitch + (aiOverride.aimPitchRate - this.state.pitch * 4.2) * safeDt,
+        this.state.pitch + (aiOverride.aimPitchRate - this.state.pitch * AI_PITCH_DAMPING) * safeDt,
         -0.85,
         0.65
       );

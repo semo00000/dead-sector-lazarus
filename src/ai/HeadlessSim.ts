@@ -26,8 +26,13 @@ import type {
   ZoneId,
 } from '../types';
 import type { NeuralNet } from './NeuralNet';
-import { decodeOutputsToControl, extractSensors } from './Sensors';
-import { NN_INPUT_SIZE, type AgentRunMetrics, type SensorWorldSnapshot } from './types';
+import { AI_PITCH_DAMPING, decodeOutputsToControl, extractSensors } from './Sensors';
+import {
+  AI_DECISION_DT,
+  NN_INPUT_SIZE,
+  type AgentRunMetrics,
+  type SensorWorldSnapshot,
+} from './types';
 
 export interface SimConfig {
   maxSeconds?: number;
@@ -723,6 +728,10 @@ class HeadlessSimRunner {
   private pz = 12;
   private pvx = 0;
   private pvz = 0;
+  private prevTickPx = 0;
+  private prevTickPz = 12;
+  private stuckLevel = 0;
+  private prevCmdMag = 0;
   private yaw = 0;
   private pitch = 0;
   private recoilPitch = 0;
@@ -875,6 +884,9 @@ class HeadlessSimRunner {
         x: 0,
         y: 0,
         z: 0,
+        vx: 0,
+        vz: 0,
+        speed: 1.8,
         headY: 1.64,
         bodyRadius: 0.36,
         alive: true,
@@ -902,8 +914,12 @@ class HeadlessSimRunner {
       playerX: 0,
       playerY: 0,
       playerZ: 12,
+      playerVx: 0,
+      playerVz: 0,
       playerYaw: 0,
       playerPitch: 0,
+      stuckLevel: 0,
+      doorMask: 0,
       hp: 100,
       maxHp: 100,
       stamina: 100,
@@ -918,6 +934,9 @@ class HeadlessSimRunner {
       maxGrenades: 4,
       hasJuggernog: false,
       powerOn: false,
+      activeWeaponId: 'm1911',
+      activeWeaponUpgraded: false,
+      altWeaponHasAmmo: false,
       unlockedZones: this.doorCache.unlockedZones,
       ownedPerks: this.ownedPerks,
       weapons: this.weapons,
@@ -943,6 +962,10 @@ class HeadlessSimRunner {
     this.pz = MAP_DATA.playerSpawn.z;
     this.pvx = 0;
     this.pvz = 0;
+    this.prevTickPx = this.px;
+    this.prevTickPz = this.pz;
+    this.stuckLevel = 0;
+    this.prevCmdMag = 0;
     this.yaw = MAP_DATA.playerSpawnYaw;
     this.pitch = 0;
     this.recoilPitch = 0;
@@ -1735,7 +1758,15 @@ class HeadlessSimRunner {
     }
   }
 
-  private pushTacticalObj(count: number, x: number, z: number, cost: number, priority: number): number {
+  private pushTacticalObj(
+    count: number,
+    x: number,
+    z: number,
+    cost: number,
+    priority: number,
+    zone?: ZoneId,
+    doorIndex?: number
+  ): number {
     if (count >= this.snapInteractPool.length) return count;
     const item = this.snapInteractPool[count];
     item.x = x;
@@ -1743,6 +1774,8 @@ class HeadlessSimRunner {
     item.cost = cost;
     item.priority = priority;
     item.canUseNow = true;
+    item.zone = zone;
+    item.doorIndex = doorIndex;
     this.snapInteractables[count] = item;
     return count + 1;
   }
@@ -1761,20 +1794,35 @@ class HeadlessSimRunner {
 
     // 1. Power Switch
     if (!this.powerOn && unlocked.has(MAP_DATA.powerSwitch.zone)) {
-      count = this.pushTacticalObj(count, MAP_DATA.powerSwitch.x, MAP_DATA.powerSwitch.z, 0, 0.98);
+      count = this.pushTacticalObj(
+        count,
+        MAP_DATA.powerSwitch.x,
+        MAP_DATA.powerSwitch.z,
+        0,
+        1.0,
+        MAP_DATA.powerSwitch.zone
+      );
     }
 
     // 2. Pack-a-Punch
     if (this.powerOn && unlocked.has(MAP_DATA.packAPunch.zone)) {
       if (this.papState === 'ready' && this.papWeapon) {
-        count = this.pushTacticalObj(count, MAP_DATA.packAPunch.x, MAP_DATA.packAPunch.z, 0, 1.0);
+        count = this.pushTacticalObj(
+          count,
+          MAP_DATA.packAPunch.x,
+          MAP_DATA.packAPunch.z,
+          0,
+          0.99,
+          MAP_DATA.packAPunch.zone
+        );
       } else if (this.papState === 'idle' && activeW && !activeW.upgraded) {
         count = this.pushTacticalObj(
           count,
           MAP_DATA.packAPunch.x,
           MAP_DATA.packAPunch.z,
           MAP_DATA.packAPunch.cost,
-          0.94
+          0.95,
+          MAP_DATA.packAPunch.zone
         );
       }
     }
@@ -1790,10 +1838,12 @@ class HeadlessSimRunner {
       const prio =
         pm.id === 'juggernog'
           ? 0.96
-          : pm.id === 'speed_cola' || pm.id === 'double_tap' || pm.id === 'stamin_up'
-            ? 0.86
-            : 0.65;
-      count = this.pushTacticalObj(count, pm.x, pm.z, perk.cost, prio);
+          : pm.id === 'speed_cola'
+            ? 0.82
+            : pm.id === 'double_tap'
+              ? 0.80
+              : 0.68;
+      count = this.pushTacticalObj(count, pm.x, pm.z, perk.cost, prio, pm.zone);
     }
 
     // 4. Doors
@@ -1801,10 +1851,19 @@ class HeadlessSimRunner {
     for (let i = 0; i < doors.length; i++) {
       if ((this.doorMask & (1 << i)) !== 0) continue;
       const d = doors[i];
-      if (!unlocked.has(d.connects[0]) && !unlocked.has(d.connects[1])) continue;
-      const toGen = d.connects[0] === 'generator' || d.connects[1] === 'generator';
-      const prio = toGen && !this.powerOn ? 0.92 : bestWeaponTier >= 1 ? 0.86 : 0.72;
-      count = this.pushTacticalObj(count, d.x, d.z, d.cost, prio);
+      const aOpen = unlocked.has(d.connects[0]);
+      const bOpen = unlocked.has(d.connects[1]);
+      if (aOpen === bOpen) continue;
+      const prio = !this.powerOn ? 0.85 : 0.55;
+      count = this.pushTacticalObj(
+        count,
+        d.x,
+        d.z,
+        d.cost,
+        prio,
+        aOpen ? d.connects[0] : d.connects[1],
+        i
+      );
     }
 
     // 5. Wall-Buys
@@ -1816,14 +1875,14 @@ class HeadlessSimRunner {
       if (!owned) {
         const tier = WEAPON_TIER[wb.weaponId];
         if (tier > bestWeaponTier || this.weapons.length < 2) {
-          const prio = bestWeaponTier < 1 ? 0.88 : tier > bestWeaponTier ? 0.84 : 0.55;
-          count = this.pushTacticalObj(count, wb.x, wb.z, wb.cost, prio);
+          const prio = bestWeaponTier < 1 ? 0.82 : tier > bestWeaponTier ? 0.78 : 0.45;
+          count = this.pushTacticalObj(count, wb.x, wb.z, wb.cost, prio, wb.zone);
         }
       } else {
         const maxRes = getWeaponMaxReserve(owned);
-        if (maxRes > 0 && owned.reserveAmmo < maxRes * 0.35) {
+        if (maxRes > 0 && owned.reserveAmmo < maxRes * 0.45) {
           const ammoCost = owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
-          count = this.pushTacticalObj(count, wb.x, wb.z, ammoCost, 0.82);
+          count = this.pushTacticalObj(count, wb.x, wb.z, ammoCost, 0.55, wb.zone);
         }
       }
     }
@@ -1837,7 +1896,7 @@ class HeadlessSimRunner {
         this.fireSaleTimer > 0 || (this.boxState !== 'relocating' && i === this.boxActivePad);
       if (!visible) continue;
       if (this.boxState === 'ready' && i === this.boxRollingPad && this.boxRolledWeapon) {
-        count = this.pushTacticalObj(count, pad.x, pad.z, 0, 0.95);
+        count = this.pushTacticalObj(count, pad.x, pad.z, 0, 0.99, pad.zone);
       } else if (this.boxState === 'idle' && bestWeaponTier < 4.5) {
         const cost = this.fireSaleTimer > 0 ? FIRE_SALE_BOX_COST : MYSTERY_BOX_COST;
         count = this.pushTacticalObj(
@@ -1845,7 +1904,8 @@ class HeadlessSimRunner {
           pad.x,
           pad.z,
           cost,
-          this.fireSaleTimer > 0 ? 0.92 : 0.78
+          this.fireSaleTimer > 0 ? 0.90 : 0.72,
+          pad.zone
         );
       }
     }
@@ -1855,7 +1915,7 @@ class HeadlessSimRunner {
       for (let i = 0; i < this.barriers.length; i++) {
         const b = this.barriers[i];
         if (b.def.zone !== this.currentZone || b.planks >= b.maxPlanks) continue;
-        count = this.pushTacticalObj(count, b.def.x, b.def.z, 0, 0.15);
+        count = this.pushTacticalObj(count, b.def.x, b.def.z, 0, 0.15, b.def.zone);
       }
     }
 
@@ -3316,7 +3376,7 @@ class HeadlessSimRunner {
     const maxSeconds = config?.maxSeconds ?? 220;
     const maxRounds = config?.maxRounds ?? 20;
     const seed = config?.seed ?? 1337;
-    const dt = config?.dt ?? 0.08;
+    const dt = config?.dt ?? AI_DECISION_DT;
 
     this.reset(seed);
     net.resetMemory();
@@ -3332,6 +3392,18 @@ class HeadlessSimRunner {
       this.survivalSeconds += dt;
       this.currentZone = getZoneAt(this.px, this.pz);
 
+      // Update exact stuck detector matching GameEngine.ts & env_cuda.py
+      if (tick > 0) {
+        const disp = Math.hypot(this.px - this.prevTickPx, this.pz - this.prevTickPz);
+        if (this.prevCmdMag > 0.25 && disp / dt < 0.8) {
+          this.stuckLevel = Math.min(1.0, this.stuckLevel + dt * 1.2);
+        } else {
+          this.stuckLevel = Math.max(0.0, this.stuckLevel - dt * 2.5);
+        }
+      }
+      this.prevTickPx = this.px;
+      this.prevTickPz = this.pz;
+
       // 1. Update prompt & fill zero-GC SensorWorldSnapshot
       this.updateBestInteractable();
       this.populateTacticalInteractables();
@@ -3345,6 +3417,18 @@ class HeadlessSimRunner {
         dst.x = z.x;
         dst.y = z.y;
         dst.z = z.z;
+        // Approximate zombie horizontal chasing velocity toward player + knockback
+        const zdx = this.px - z.x;
+        const zdz = this.pz - z.z;
+        const zd = Math.hypot(zdx, zdz);
+        if (z.state === 'chasing' && zd > 0.1) {
+          dst.vx = (zdx / zd) * z.speed + z.vx;
+          dst.vz = (zdz / zd) * z.speed + z.vz;
+        } else {
+          dst.vx = z.vx;
+          dst.vz = z.vz;
+        }
+        dst.speed = z.speed;
         dst.headY =
           z.kind === 'hellhound'
             ? z.y + 0.72
@@ -3374,11 +3458,22 @@ class HeadlessSimRunner {
       this.snapPowerUps.length = pCount;
 
       const curW = this.weapons[this.activeWeaponIndex] ?? this.weapons[0];
+      let altHasAmmo = false;
+      for (let i = 0; i < this.weapons.length; i++) {
+        if (i !== this.activeWeaponIndex && this.weapons[i].ammoInMag + this.weapons[i].reserveAmmo > 0) {
+          altHasAmmo = true;
+          break;
+        }
+      }
       snap.playerX = this.px;
       snap.playerY = this.py;
       snap.playerZ = this.pz;
+      snap.playerVx = this.pvx;
+      snap.playerVz = this.pvz;
       snap.playerYaw = this.yaw;
       snap.playerPitch = this.pitch;
+      snap.stuckLevel = this.stuckLevel;
+      snap.doorMask = this.doorMask;
       snap.hp = this.hp;
       snap.maxHp = this.maxHp;
       snap.stamina = this.stamina;
@@ -3393,6 +3488,9 @@ class HeadlessSimRunner {
       snap.maxGrenades = this.maxGrenades;
       snap.hasJuggernog = this.ownedPerks.has('juggernog');
       snap.powerOn = this.powerOn;
+      snap.activeWeaponId = curW.id;
+      snap.activeWeaponUpgraded = curW.upgraded;
+      snap.altWeaponHasAmmo = altHasAmmo;
       snap.unlockedZones = this.doorCache.unlockedZones;
       snap.promptAffordable = this.bestCandKind !== CAND_NONE && this.bestCandAfford;
 
@@ -3400,35 +3498,35 @@ class HeadlessSimRunner {
       extractSensors(snap, this.doorCache.walkColliders, this.sensorBuf);
       const nnOut = net.forward(this.sensorBuf);
       const control = decodeOutputsToControl(nnOut);
+      this.prevCmdMag = Math.hypot(control.moveForward, control.moveStrafe);
 
       // Accumulate dense shaping telemetry directly from extracted sensors
       if (!this.isDowned) {
         if (this.snapZombies.length > 0) {
           this.threatTicks++;
-          this.aimAlignSum += this.sensorBuf[11]; // HeadAlign (0..1)
-          const cosToZ = this.sensorBuf[10]; // Near Z Cos (-1..1)
+          this.aimAlignSum += this.sensorBuf[36]; // HeadAlign (0..1)
+          const cosToZ = this.sensorBuf[14]; // Near Z Fwd (-1..1)
           if (cosToZ > 0) this.threatFacingSum += cosToZ;
         }
         // When an affordable objective exists, track smooth movement/facing progress toward it
-        if (this.sensorBuf[27] >= 0.5 && this.sensorBuf[28] >= 0.5) {
+        if (this.sensorBuf[59] >= 0.5 && this.sensorBuf[60] >= 0.5) {
           this.objApproachTicks++;
-          const objSin = this.sensorBuf[25];
-          const objCos = this.sensorBuf[26];
+          const objRight = this.sensorBuf[57];
+          const objFwd = this.sensorBuf[58];
           const mvMag = Math.sqrt(
             control.moveForward * control.moveForward + control.moveStrafe * control.moveStrafe
           );
           if (mvMag > 0.15) {
-            const alignMove = (control.moveStrafe * objSin + control.moveForward * objCos) / mvMag;
+            const alignMove = (control.moveStrafe * objRight + control.moveForward * objFwd) / mvMag;
             if (alignMove > 0) this.objApproachSum += alignMove;
           }
         }
       }
 
       // 3. Apply camera turn & vestibular horizon-stabilized pitch + recoil decay
-      // (Steady-state pitch = aimPitchRate / 4.2 in [-0.57, +0.57] rad; matches GameEngine AI pilot hook)
       this.yaw = wrapAngle(this.yaw + control.turnYawRate * dt);
       this.pitch = clamp(
-        this.pitch + (control.aimPitchRate - this.pitch * 4.2) * dt,
+        this.pitch + (control.aimPitchRate - this.pitch * AI_PITCH_DAMPING) * dt,
         -0.85,
         0.65
       );

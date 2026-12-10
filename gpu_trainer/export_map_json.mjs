@@ -1,21 +1,46 @@
 #!/usr/bin/env node
 /**
- * Exports exact MAP_DATA, WEAPONS, and PERKS from TypeScript into gpu_trainer/map_export.json
- * so the PyTorch CUDA vectorized simulator stays 1:1 synced with the live 3D game.
+ * Exports exact MAP_DATA, static prop colliders, WEAPONS, PERKS, and precomputed
+ * 38-node Bunker Nav Graph tables from TypeScript into gpu_trainer/map_export.json
+ * so the PyTorch CUDA vectorized simulator stays 100% 1:1 synced with the live 3D game.
  */
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(import.meta.dirname, 'map_export.json');
+const TMP_DIR = os.tmpdir();
+const tmpEntry = path.join(TMP_DIR, 'dead_sector_export_map_entry.ts');
+const tmpRunner = path.join(TMP_DIR, 'dead_sector_export_map_bundle.mjs');
 
-const tmpRunner = `/tmp/export_map_bundle.mjs`;
+const toImportPath = (p) => p.replace(/\\/g, '/');
+
 const entryCode = `
-import { MAP_DATA } from '${ROOT}/src/config/mapData.ts';
-import { WEAPONS, MYSTERY_BOX_POOL } from '${ROOT}/src/config/weapons.ts';
-import { PERKS } from '${ROOT}/src/config/perks.ts';
+import { MAP_DATA } from '${toImportPath(path.join(ROOT, 'src/config/mapData.ts'))}';
+import { WEAPONS, MYSTERY_BOX_POOL } from '${toImportPath(path.join(ROOT, 'src/config/weapons.ts'))}';
+import { PERKS } from '${toImportPath(path.join(ROOT, 'src/config/perks.ts'))}';
+import { serializeNavGraphForExport } from '${toImportPath(path.join(ROOT, 'src/ai/bunkerNavGraph.ts'))}';
 import fs from 'node:fs';
+
+function makeRotatedAABB(cx: number, cz: number, w: number, h: number, d: number, rotationY: number, id: string, zone: string, blocksBullets = true) {
+  const cos = Math.abs(Math.cos(rotationY));
+  const sin = Math.abs(Math.sin(rotationY));
+  const halfW = (w * cos + d * sin) * 0.5;
+  const halfD = (w * sin + d * cos) * 0.5;
+  return {
+    id,
+    minX: cx - halfW,
+    maxX: cx + halfW,
+    minY: 0,
+    maxY: h,
+    minZ: cz - halfD,
+    maxZ: cz + halfD,
+    zone,
+    blocksBullets,
+  };
+}
 
 const walls = MAP_DATA.walls.map((w) => ({
   id: w.id,
@@ -28,6 +53,32 @@ const walls = MAP_DATA.walls.map((w) => ({
   zone: w.zone,
   blocksBullets: w.blocksBullets !== false,
 }));
+
+// Include machine & prop colliders matching MapBuilder.ts / HeadlessSim.ts 1:1
+for (const pm of MAP_DATA.perkMachines) {
+  walls.push(makeRotatedAABB(pm.x, pm.z, 1.18, 2.35, 0.92, pm.rotationY, 'perk_' + pm.id, pm.zone, true));
+}
+for (const pad of MAP_DATA.mysteryBoxPads) {
+  walls.push(makeRotatedAABB(pad.x, pad.z, 2.35, 0.95, 1.05, pad.rotationY, 'mystery_box_' + pad.id, pad.zone, true));
+}
+walls.push(makeRotatedAABB(MAP_DATA.powerSwitch.x, MAP_DATA.powerSwitch.z, 1.0, 2.2, 0.65, MAP_DATA.powerSwitch.rotationY, 'power_switch', MAP_DATA.powerSwitch.zone, true));
+walls.push(makeRotatedAABB(MAP_DATA.packAPunch.x, MAP_DATA.packAPunch.z, 2.24, 2.8, 1.24, MAP_DATA.packAPunch.rotationY, 'pack_a_punch', MAP_DATA.packAPunch.zone, true));
+for (let i = 0; i < MAP_DATA.lights.length; i++) {
+  const ld = MAP_DATA.lights[i];
+  if (ld.mode === 'fire') {
+    walls.push({
+      id: 'fire_barrel_' + i,
+      minX: ld.x - 0.38,
+      maxX: ld.x + 0.38,
+      minY: 0,
+      maxY: 1.05,
+      minZ: ld.z - 0.38,
+      maxZ: ld.z + 0.38,
+      zone: ld.zone,
+      blocksBullets: true,
+    });
+  }
+}
 
 const doors = MAP_DATA.doors.map((d) => ({
   id: d.id,
@@ -43,6 +94,19 @@ const doors = MAP_DATA.doors.map((d) => ({
   cost: d.cost,
   connects: d.connects,
 }));
+
+const navGraph = serializeNavGraphForExport();
+
+// Sanity check full connectivity when all 4 doors open (mask = 15)
+let unreachablePairs = 0;
+for (let i = 0; i < navGraph.nodes.length; i++) {
+  for (let j = 0; j < navGraph.nodes.length; j++) {
+    if (navGraph.dist[15][i][j] >= 1e5) unreachablePairs++;
+  }
+}
+if (unreachablePairs > 0) {
+  throw new Error('NavGraph mask=15 has ' + unreachablePairs + ' unreachable node pairs!');
+}
 
 const payload = {
   mapName: MAP_DATA.name,
@@ -61,15 +125,23 @@ const payload = {
   weapons: WEAPONS,
   mysteryBoxPool: MYSTERY_BOX_POOL,
   perks: PERKS,
+  navGraph,
 };
 
 fs.writeFileSync(${JSON.stringify(OUT)}, JSON.stringify(payload, null, 2));
-console.log('Exported map_export.json:', walls.length, 'walls,', doors.length, 'doors,', MAP_DATA.barriers.length, 'barriers,', Object.keys(WEAPONS).length, 'weapons');
+console.log(
+  'Exported map_export.json:',
+  walls.length, 'static colliders,',
+  doors.length, 'doors,',
+  MAP_DATA.barriers.length, 'barriers,',
+  Object.keys(WEAPONS).length, 'weapons,',
+  navGraph.nodes.length, 'nav nodes (100% connected on mask=15)'
+);
 `;
 
-const tmpEntry = '/tmp/export_map_entry.ts';
 fs.writeFileSync(tmpEntry, entryCode, 'utf8');
 execSync(
-  `npx esbuild "${tmpEntry}" --bundle --platform=node --format=esm --outfile="${tmpRunner}" && node "${tmpRunner}"`,
+  `npx esbuild "${tmpEntry}" --bundle --platform=node --format=esm --outfile="${tmpRunner}"`,
   { cwd: ROOT, stdio: 'inherit' }
 );
+execSync(`node "${tmpRunner}"`, { cwd: ROOT, stdio: 'inherit' });

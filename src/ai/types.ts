@@ -1,13 +1,18 @@
 import type { PerkId, PowerUpType, WeaponId, ZoneId } from '../types';
 
-export const NN_INPUT_SIZE = 32;
-export const NN_RECURRENT_SIZE = 8;
-export const NN_HIDDEN1_SIZE = 32;
-export const NN_HIDDEN2_SIZE = 24;
+export const AI_DECISION_DT = 0.05; // 20 Hz locked between browser & CUDA sim
+
+export const NN_INPUT_SIZE = 64;
+export const NN_ENCODER_SIZE = 128;
+export const NN_GRU_HIDDEN_SIZE = 128;
+export const NN_HEAD_HIDDEN_SIZE = 64;
 export const NN_OUTPUT_SIZE = 12;
 
+// Legacy alias kept for overlay/display ergonomics (number of GRU memory neurons)
+export const NN_RECURRENT_SIZE = NN_GRU_HIDDEN_SIZE;
+
 export const INPUT_LABELS: readonly string[] = [
-  // Self vitals & weapon (0..7)
+  // Bank 0: Self vitals, resources & kinesthetics (0..11)
   'HP Ratio',
   'Has Jugg',
   'Stamina',
@@ -16,33 +21,66 @@ export const INPUT_LABELS: readonly string[] = [
   'Reloading',
   'Grenades',
   'Points Log',
-  // Threat radar (8..15)
-  'Near Z Dist',
-  'Near Z Sin',
-  'Near Z Cos',
+  'Vel Right',
+  'Vel Fwd',
+  'Pitch',
+  'Stuck',
+  // Bank 1: Top-3 nearest zombies x 8 features (12..35)
+  'Z1 Dist',
+  'Z1 Right',
+  'Z1 Fwd',
+  'Z1 YawErr',
+  'Z1 PitErr',
+  'Z1 LOS',
+  'Z1 Speed',
+  'Z1 Closing',
+  'Z2 Dist',
+  'Z2 Right',
+  'Z2 Fwd',
+  'Z2 YawErr',
+  'Z2 PitErr',
+  'Z2 LOS',
+  'Z2 Speed',
+  'Z2 Closing',
+  'Z3 Dist',
+  'Z3 Right',
+  'Z3 Fwd',
+  'Z3 YawErr',
+  'Z3 PitErr',
+  'Z3 LOS',
+  'Z3 Speed',
+  'Z3 Closing',
+  // Bank 2: Horde context & combat state (36..43)
   'Head Align',
   'Close Z (4m)',
   'Mid Z (9m)',
   'Threat Vec X',
   'Threat Vec Z',
-  // 8-ray egocentric Lidar (16..23)
-  'Lidar Fwd',
-  'Lidar F-R',
-  'Lidar Right',
-  'Lidar B-R',
-  'Lidar Back',
-  'Lidar B-L',
-  'Lidar Left',
-  'Lidar F-L',
-  // World tactical opportunities (24..31)
-  'Obj Dist',
-  'Obj Sin',
-  'Obj Cos',
+  'Power On',
+  'Wpn Quality',
+  'Alt Wpn Rdy',
+  // Bank 3: 12-ray egocentric Lidar every 30 deg (44..55)
+  'Lidar 0°',
+  'Lidar 30°',
+  'Lidar 60°',
+  'Lidar 90°',
+  'Lidar 120°',
+  'Lidar 150°',
+  'Lidar 180°',
+  'Lidar 210°',
+  'Lidar 240°',
+  'Lidar 270°',
+  'Lidar 300°',
+  'Lidar 330°',
+  // Bank 4: Path-routed tactical objective & nearest drop (56..63)
+  'Obj PathDist',
+  'Obj WP Right',
+  'Obj WP Fwd',
   'Can Afford',
   'Obj Priority',
   'Drop Dist',
-  'Drop Sin',
-  'Drop Cos',
+  'Drop Right',
+  'Drop Fwd',
 ];
 
 export const OUTPUT_LABELS: readonly string[] = [
@@ -64,13 +102,14 @@ export interface NeuralNetJSON {
   id: string;
   name: string;
   generation: number;
+  architecture: 'gru_v2';
   inputSize: number;
-  recurrentSize: number;
-  hidden1Size: number;
-  hidden2Size: number;
+  encoderSize: number;
+  gruHiddenSize: number;
+  headHiddenSize: number;
   outputSize: number;
-  /** Flattened weights & biases packed sequentially: W1, b1, W2, b2, W3, b3 */
-  params: number[];
+  /** Compact IEEE-754 Float16 little-endian base64 buffer containing all weights + obs norm stats */
+  weightsF16B64: string;
   fitness: number;
   summary: string;
   metrics: AgentRunMetrics;
@@ -78,9 +117,9 @@ export interface NeuralNetJSON {
 
 export interface NeuralActivations {
   inputs: Float32Array;
-  recurrent: Float32Array;
-  hidden1: Float32Array;
-  hidden2: Float32Array;
+  encoder: Float32Array;
+  gruHidden: Float32Array;
+  headHidden: Float32Array;
   outputs: Float32Array;
 }
 
@@ -176,8 +215,12 @@ export interface SensorWorldSnapshot {
   playerX: number;
   playerY: number;
   playerZ: number;
+  playerVx: number;
+  playerVz: number;
   playerYaw: number;
   playerPitch: number;
+  stuckLevel: number;
+  doorMask: number;
   hp: number;
   maxHp: number;
   stamina: number;
@@ -192,6 +235,9 @@ export interface SensorWorldSnapshot {
   maxGrenades: number;
   hasJuggernog: boolean;
   powerOn: boolean;
+  activeWeaponId: WeaponId;
+  activeWeaponUpgraded: boolean;
+  altWeaponHasAmmo: boolean;
   unlockedZones: Set<ZoneId>;
   ownedPerks: Set<PerkId>;
   weapons: Array<{ id: WeaponId; upgraded: boolean }>;
@@ -199,6 +245,9 @@ export interface SensorWorldSnapshot {
     x: number;
     y: number;
     z: number;
+    vx: number;
+    vz: number;
+    speed: number;
     headY: number;
     bodyRadius: number;
     alive: boolean;
@@ -211,6 +260,8 @@ export interface SensorWorldSnapshot {
     cost: number;
     priority: number; // 0..1 tactical value
     canUseNow: boolean;
+    zone?: ZoneId;
+    doorIndex?: number; // 0..3 if this interactable is a blast door
   }>;
   powerUps: Array<{
     x: number;

@@ -3,6 +3,7 @@ dist/
 dist-single/
 .venv/
 gpu_trainer/.venv/
+gpu_trainer/checkpoints/
 **/__pycache__/
 *.pyc
 .DS_Store
