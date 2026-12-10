@@ -137,7 +137,7 @@ const payload = {
   navGraph,
 };
 
-fs.writeFileSync(${JSON.stringify(OUT)}, JSON.stringify(payload, null, 2));
+fs.writeFileSync(${JSON.stringify(OUT)}, JSON.stringify(payload));
 console.log(
   'Exported map_export.json:',
   walls.length, 'static colliders,',

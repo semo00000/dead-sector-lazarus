@@ -31,17 +31,20 @@ import torch
 
 from model import CRITIC_PRIVILEGED_SIZE, NN_INPUT_SIZE
 
-# Exact constants synced 1:1 with src/ai/Sensors.ts & src/engine/PlayerController.ts
+# Exact constants synced 1:1 with src/ai/Sensors.ts & src/engine/PlayerController.ts (v2.0 Operation Overdrive)
 AI_DECISION_DT = 0.05
 PLAYER_EYE_OFFSET = 1.65
 PLAYER_RADIUS = 0.38
-BASE_WALK_SPEED = 4.85
+BASE_WALK_SPEED = 5.15
 SPRINT_MULT = 1.52
 ADS_MULT = 0.62
 MAX_TURN_YAW_RATE = 4.6
 MAX_AIM_PITCH_RATE = 2.6
 AI_PITCH_DAMPING = 2.8
-HEALTH_REGEN_DELAY = 3.5
+HEALTH_REGEN_DELAY = 3.0
+MAX_PLAYER_ARMOR = 150.0
+ARMOR_REFILL_COST = 1000.0
+MAX_ACTIVE_HELLHOUNDS = 6
 
 LIDAR_MAX_RANGE = 14.0
 NEAR_ZOMBIE_MAX_RANGE = 24.0
@@ -185,6 +188,7 @@ class VectorizedZombiesEnv:
         self.spawn_pts_x = self.nav_x[non_door_mask].clone()
         self.spawn_pts_z = self.nav_z[non_door_mask].clone()
         self.spawn_pts_zone = self.nav_zone[non_door_mask].clone()
+        self.num_spawn_pts = int(self.spawn_pts_x.numel())
 
         # Door metadata
         self.door_x = torch.tensor([d["x"] for d in doors], dtype=torch.float32, device=dev)
@@ -233,30 +237,31 @@ class VectorizedZombiesEnv:
         self.w_splash_d = torch.tensor([w.get("splashDamage", 0.0) for w in ws], dtype=torch.float32, device=dev)
         self.w_pap_splash_d = torch.tensor([w.get("papSplashDamage", w.get("splashDamage", 0.0)) for w in ws], dtype=torch.float32, device=dev)
         self.w_is_thunder = torch.tensor([w.get("weaponClass") == "wonder_thunder" for w in ws], dtype=torch.bool, device=dev)
+        self.w_is_wonder = torch.tensor(
+            [w.get("weaponClass") in ("wonder_ray", "wonder_ray_burst", "wonder_thunder", "wonder_waffle") for w in ws],
+            dtype=torch.bool,
+            device=dev,
+        )
+        self.w_chain = torch.tensor([w.get("chainTargets", 0) for w in ws], dtype=torch.long, device=dev)
+        self.w_pap_chain = torch.tensor([w.get("papChainTargets", w.get("chainTargets", 0)) for w in ws], dtype=torch.long, device=dev)
         self.w_quality = torch.tensor([WEAPON_QUALITY_BASE.get(wid, 0.3) for wid in self.weapon_ids], dtype=torch.float32, device=dev)
         self.box_pool_idx = torch.tensor([self.weapon_id_to_idx[wid] for wid in md["mysteryBoxPool"]], dtype=torch.long, device=dev)
 
-        # Stage 1 & 2 randomized weapon pools
+        # Stage 1 & 2 randomized weapon pools (including v2.0 weapons!)
         self.s1_weapons = torch.tensor(
-            [self.weapon_id_to_idx[w] for w in ["m1911", "m14", "mp40", "ak74u", "stg44", "stakeout"]],
+            [self.weapon_id_to_idx[w] for w in ["m1911", "m14", "mp40", "ak74u", "stg44", "stakeout", "ppsh41"]],
             dtype=torch.long,
             device=dev,
         )
         self.s2_weapons = torch.tensor(
-            [self.weapon_id_to_idx[w] for w in ["m14", "mp40", "ak74u", "stg44", "stakeout", "galil", "rpk", "raygun"]],
+            [self.weapon_id_to_idx[w] for w in ["mp40", "ak74u", "stg44", "ppsh41", "galil", "rpk", "mg42", "raygun", "raygun_mk2", "wunderwaffe"]],
             dtype=torch.long,
             device=dev,
         )
 
-        # Unified tactical interactables table (20 total):
-        #   0..3   : Doors (4)
-        #   4      : Power Switch (1)
-        #   5..9   : Perk Machines (5)
-        #   10     : Pack-a-Punch (1)
-        #   11..16 : Wall-Buys (6)
-        #   17..19 : Mystery Box Pads (3)
+        # Unified tactical interactables table (6-sector v2.0 Operation Overdrive):
+        #   kind codes: 0=door, 1=power, 2=perk, 3=pap, 4=wallbuy, 5=box, 6=armor_bench, 7=ammo_cache
         obj_x, obj_z, obj_cost, obj_prio, obj_zone, obj_kind, obj_sub, obj_goal_node = [], [], [], [], [], [], [], []
-        # kind codes: 0=door, 1=power, 2=perk, 3=pap, 4=wallbuy, 5=box
 
         def nearest_node_cpu(x: float, z: float, zone_idx: int) -> int:
             best_i = 0
@@ -341,6 +346,28 @@ class VectorizedZombiesEnv:
             obj_sub.append(idx)
             obj_goal_node.append(nearest_node_cpu(pad["x"], pad["z"], z_idx))
 
+        for idx, bench in enumerate(md.get("armorBenches", [])):
+            z_idx = ZONE_TO_IDX[bench["zone"]]
+            obj_x.append(bench["x"])
+            obj_z.append(bench["z"])
+            obj_cost.append(ARMOR_REFILL_COST)
+            obj_prio.append(0.84)
+            obj_zone.append(z_idx)
+            obj_kind.append(6)
+            obj_sub.append(idx)
+            obj_goal_node.append(nearest_node_cpu(bench["x"], bench["z"], z_idx))
+
+        for idx, cache in enumerate(md.get("ammoCaches", [])):
+            z_idx = ZONE_TO_IDX[cache["zone"]]
+            obj_x.append(cache["x"])
+            obj_z.append(cache["z"])
+            obj_cost.append(1000.0)
+            obj_prio.append(0.78)
+            obj_zone.append(z_idx)
+            obj_kind.append(7)
+            obj_sub.append(idx)
+            obj_goal_node.append(nearest_node_cpu(cache["x"], cache["z"], z_idx))
+
         self.num_objs = len(obj_x)
         self.obj_x = torch.tensor(obj_x, dtype=torch.float32, device=dev)
         self.obj_z = torch.tensor(obj_z, dtype=torch.float32, device=dev)
@@ -358,6 +385,8 @@ class VectorizedZombiesEnv:
         self.obj_is_pap = self.obj_kind == 3
         self.obj_is_wb = self.obj_kind == 4
         self.obj_is_box = self.obj_kind == 5
+        self.obj_is_armor = self.obj_kind == 6
+        self.obj_is_ammo = self.obj_kind == 7
         self.obj_sub_door = self.obj_sub.clamp(0, self.num_doors - 1)
         self.obj_sub_w = self.obj_sub.clamp(0, len(self.weapon_ids) - 1)
         self.obj_perk_req_pow = torch.zeros(self.num_objs, dtype=torch.bool, device=dev)
@@ -366,8 +395,55 @@ class VectorizedZombiesEnv:
         for p_i in range(len(self.perk_bits)):
             self.obj_perk_req_pow[perk_start + p_i] = self.perk_req_power[p_i]
             self.obj_is_qr[perk_start + p_i] = self.perk_bits[p_i] == PERK_BIT["quick_revive"]
-        self.door_bits = torch.tensor([1, 2, 4, 8], dtype=torch.long, device=dev)
+        self.door_bits = torch.tensor([1 << i for i in range(self.num_doors)], dtype=torch.long, device=dev)
         self.row_idx = torch.arange(self.B, dtype=torch.long, device=dev)
+
+    # ========================================================================
+    # 3-Tier Pack-a-Punch Weapon Stat Helpers (1:1 with src/config/weapons.ts)
+    # ========================================================================
+
+    def _w_mag_max(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_mag[w_idx]
+        pap = self.w_pap_mag[w_idx]
+        t2 = torch.maximum(pap, torch.round(pap * 1.2))
+        t3 = torch.maximum(pap, torch.round(pap * 1.35))
+        return torch.where(tier <= 0, base, torch.where(tier == 1, pap, torch.where(tier == 2, t2, t3)))
+
+    def _w_res_max(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_res[w_idx]
+        pap = self.w_pap_res[w_idx]
+        t2 = torch.round(pap * 1.2)
+        t3 = torch.round(pap * 1.35)
+        return torch.where(tier <= 0, base, torch.where(tier == 1, pap, torch.where(tier == 2, t2, t3)))
+
+    def _w_damage(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_dmg[w_idx]
+        pap = self.w_pap_dmg[w_idx]
+        return torch.where(tier <= 0, base, torch.where(tier == 1, pap, torch.where(tier == 2, torch.round(pap * 1.65), torch.round(pap * 2.45))))
+
+    def _w_rpm_val(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_rpm[w_idx]
+        pap = self.w_pap_rpm[w_idx]
+        return torch.where(tier <= 0, base, torch.where(tier == 1, pap, torch.where(tier == 2, torch.round(pap * 1.07), torch.round(pap * 1.14))))
+
+    def _w_pen_val(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_pen[w_idx]
+        pap = self.w_pap_pen[w_idx]
+        return torch.where(tier <= 0, base, pap + (tier - 1).clamp(min=0).float())
+
+    def _w_splash_dmg(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        base = self.w_splash_d[w_idx]
+        pap = self.w_pap_splash_d[w_idx]
+        return torch.where(tier <= 0, base, torch.where(tier == 1, pap, torch.where(tier == 2, torch.round(pap * 1.55), torch.round(pap * 2.25))))
+
+    def _pap_next_cost(self, tier: torch.Tensor) -> torch.Tensor:
+        return torch.where(tier <= 0, 5000.0, torch.where(tier == 1, 12000.0, 25000.0))
+
+    def _ammo_cache_cost(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        is_w = self.w_is_wonder[w_idx]
+        w_cost = torch.where(tier >= 2, 6000.0, 4500.0)
+        std_cost = torch.where(tier <= 0, 1000.0, torch.where(tier == 1, 2500.0, torch.where(tier == 2, 3500.0, 4500.0)))
+        return torch.where(is_w, w_cost, std_cost)
 
     # ========================================================================
     # Full Reset & Partial Per-Env Auto-Reset (Curriculum + Domain Randomization)
@@ -398,6 +474,7 @@ class VectorizedZombiesEnv:
 
         self.hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.max_hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
+        self.armor = torch.zeros(B, dtype=torch.float32, device=dev)
         self.stamina = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.max_stamina = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.sprint_exhausted = torch.zeros(B, dtype=torch.bool, device=dev)
@@ -408,11 +485,11 @@ class VectorizedZombiesEnv:
         self.done = torch.zeros(B, dtype=torch.bool, device=dev)
         self.ep_steps = torch.zeros(B, dtype=torch.long, device=dev)
 
-        # Weapons (2 slots)
+        # Weapons (2 active slots + 3-tier Pack-a-Punch 0..3)
         self.w_idx = torch.zeros(B, dtype=torch.long, device=dev)
-        self.w_pap = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.w_pap_tier = torch.zeros(B, dtype=torch.long, device=dev)
         self.w2_idx = torch.full((B,), -1, dtype=torch.long, device=dev)
-        self.w2_pap = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.w2_pap_tier = torch.zeros(B, dtype=torch.long, device=dev)
         self.mag = torch.zeros(B, dtype=torch.float32, device=dev)
         self.reserve = torch.zeros(B, dtype=torch.float32, device=dev)
         self.w2_mag = torch.zeros(B, dtype=torch.float32, device=dev)
@@ -440,11 +517,13 @@ class VectorizedZombiesEnv:
         self.pap_state = torch.zeros(B, dtype=torch.long, device=dev)  # 0=idle, 1=upgrading, 2=ready
         self.pap_timer = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pap_stored_w = torch.zeros(B, dtype=torch.long, device=dev)
+        self.pap_stored_tier = torch.zeros(B, dtype=torch.long, device=dev)
 
-        # Round & Zombies [B, MAX_ZOMBIES]
+        # Round & Zombies [B, MAX_ZOMBIES] (including Panzer Soldat=1, Tesla Abomination=2)
         self.round_num = torch.ones(B, dtype=torch.long, device=dev)
         self.z_to_spawn = torch.full((B,), 6, dtype=torch.long, device=dev)
         self.brutes_to_spawn = torch.zeros(B, dtype=torch.long, device=dev)
+        self.boss_to_spawn = torch.zeros(B, dtype=torch.long, device=dev)  # 0=none, 1=panzer, 2=tesla
         self.spawn_cd = torch.full((B,), 0.8, dtype=torch.float32, device=dev)
         self.between_round_t = torch.zeros(B, dtype=torch.float32, device=dev)
 
@@ -463,6 +542,7 @@ class VectorizedZombiesEnv:
         self.z_atk_cd = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_is_hound = torch.zeros((B, MAX_ZOMBIES), dtype=torch.bool, device=dev)
         self.z_is_brute = torch.zeros((B, MAX_ZOMBIES), dtype=torch.bool, device=dev)
+        self.z_is_boss = torch.zeros((B, MAX_ZOMBIES), dtype=torch.long, device=dev)  # 0/1/2
 
         # Power-Ups [B, MAX_POWERUPS]
         self.pu_active = torch.zeros((B, MAX_POWERUPS), dtype=torch.bool, device=dev)
@@ -486,6 +566,8 @@ class VectorizedZombiesEnv:
         self.perks_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.weapons_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pap_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.armor_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.boss_kills = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pu_collected_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.kite_good_ticks = torch.zeros(B, dtype=torch.float32, device=dev)
         self.kite_threat_ticks = torch.zeros(B, dtype=torch.float32, device=dev)
@@ -531,9 +613,9 @@ class VectorizedZombiesEnv:
         new_pitch = torch.zeros(B, dtype=torch.float32, device=dev)
 
         new_w_idx = torch.full((B,), m1911, dtype=torch.long, device=dev)
-        new_w_pap = torch.zeros(B, dtype=torch.bool, device=dev)
+        new_w_pap_tier = torch.zeros(B, dtype=torch.long, device=dev)
         new_w2_idx = torch.full((B,), -1, dtype=torch.long, device=dev)
-        new_w2_pap = torch.zeros(B, dtype=torch.bool, device=dev)
+        new_w2_pap_tier = torch.zeros(B, dtype=torch.long, device=dev)
         new_points = torch.full((B,), 500.0, dtype=torch.float32, device=dev)
         new_perks = torch.zeros(B, dtype=torch.long, device=dev)
         new_doors = torch.zeros((B, self.num_doors), dtype=torch.bool, device=dev)
@@ -541,27 +623,28 @@ class VectorizedZombiesEnv:
         new_round = torch.ones(B, dtype=torch.long, device=dev)
         new_z_to_spawn = torch.full((B,), 6, dtype=torch.long, device=dev)
         new_max_hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
+        new_armor = torch.zeros(B, dtype=torch.float32, device=dev)
         new_max_stam = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
 
         if self.stage == 1:
-            # Stage 1: Precision marksmanship, headshots, reload timing, melee, zero wall-shooting
-            # Randomize spawn across Courtyard (nodes 0..7) or open rooms, random yaw, random weapon & R1..3/R5
+            # Stage 1: Precision marksmanship, headshots, reload timing, melee, zero wall-shooting across all 6 sectors
             open_roll = torch.rand(B, device=dev)
-            new_doors[:, 0] = open_roll > 0.55
-            new_doors[:, 1] = open_roll > 0.75
-            new_doors[:, 2] = open_roll > 0.85
+            new_doors[:, 0] = open_roll > 0.45
+            new_doors[:, 1] = open_roll > 0.65
+            new_doors[:, 2] = open_roll > 0.75
+            if self.num_doors >= 6:
+                new_doors[:, 4] = new_doors[:, 2] & (open_roll > 0.82)
+                new_doors[:, 5] = new_doors[:, 0] & (open_roll > 0.86)
 
-            # Pick random unlocked spawn node
             z_un = self._compute_unlocked_zones(new_doors)
             node_ok = z_un[:, self.spawn_pts_zone].float()
-            sp_idx = (torch.rand((B, 34), device=dev) * node_ok).argmax(dim=1)
+            sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
             new_px = self.spawn_pts_x[sp_idx]
             new_pz = self.spawn_pts_z[sp_idx]
             new_yaw = (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi
 
             w_pick = self.s1_weapons[torch.randint(0, len(self.s1_weapons), (B,), device=dev)]
             new_w_idx = w_pick
-            # Mix Rounds 1, 2, 3 and 15% Hellhound wave (Round 5) so pitch aiming is trained early!
             r_roll = torch.rand(B, device=dev)
             new_round = torch.where(
                 r_roll < 0.15,
@@ -572,80 +655,97 @@ class VectorizedZombiesEnv:
             new_points = torch.randint(500, 1800, (B,), device=dev).float()
 
         elif self.stage == 2:
-            # Stage 2: High-density horde kiting, circular training loops, sprinters, Hellhounds & Brutes
+            # Stage 2: High-density 6-sector horde kiting, circular training loops, sprinters, Hellhounds & Panzer Boss!
             d_roll = torch.rand((B, self.num_doors), device=dev)
-            new_doors[:, 0] = d_roll[:, 0] < 0.70
-            new_doors[:, 1] = d_roll[:, 1] < 0.60
-            new_doors[:, 2] = new_doors[:, 0] & (d_roll[:, 2] < 0.65)
+            new_doors[:, 0] = d_roll[:, 0] < 0.72
+            new_doors[:, 1] = d_roll[:, 1] < 0.62
+            new_doors[:, 2] = new_doors[:, 0] & (d_roll[:, 2] < 0.68)
             new_doors[:, 3] = new_doors[:, 1] & (d_roll[:, 3] < 0.65)
+            if self.num_doors >= 6:
+                gen_ok = new_doors[:, 2] | new_doors[:, 3]
+                new_doors[:, 4] = gen_ok & (d_roll[:, 4] < 0.65)  # North Reactor Yard
+                new_doors[:, 5] = new_doors[:, 0] & (d_roll[:, 5] < 0.60)  # Containment Lab
 
             z_un = self._compute_unlocked_zones(new_doors)
             node_ok = z_un[:, self.spawn_pts_zone].float()
-            sp_idx = (torch.rand((B, 34), device=dev) * node_ok).argmax(dim=1)
+            sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
             new_px = self.spawn_pts_x[sp_idx]
             new_pz = self.spawn_pts_z[sp_idx]
             new_yaw = (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi
 
             new_w_idx = self.s2_weapons[torch.randint(0, len(self.s2_weapons), (B,), device=dev)]
-            new_w_pap = torch.rand(B, device=dev) < 0.25
+            pap_r = torch.rand(B, device=dev)
+            new_w_pap_tier = torch.where(pap_r < 0.12, torch.full((B,), 2, dtype=torch.long, device=dev), torch.where(pap_r < 0.35, torch.ones(B, dtype=torch.long, device=dev), torch.zeros(B, dtype=torch.long, device=dev)))
             new_w2_idx = self.s1_weapons[torch.randint(0, len(self.s1_weapons), (B,), device=dev)]
-            new_round = torch.randint(3, 9, (B,), device=dev)  # Rounds 3..8 (includes R5 hounds & R8 brutes!)
+            new_round = torch.randint(3, 13, (B,), device=dev)  # Rounds 3..12 (Hounds R5/10, Panzer R8, Tesla R12!)
             is_dog = (new_round % 5) == 0
             new_z_to_spawn = torch.where(is_dog, torch.full((B,), 10, dtype=torch.long, device=dev), 14 + (new_round - 3) * 5)
-            got_jug = torch.rand(B, device=dev) < 0.55
-            got_stam = torch.rand(B, device=dev) < 0.35
+            got_jug = torch.rand(B, device=dev) < 0.60
+            got_stam = torch.rand(B, device=dev) < 0.40
+            got_dsh = torch.rand(B, device=dev) < 0.35
             new_perks = torch.where(got_jug, new_perks | PERK_BIT["juggernog"], new_perks)
             new_perks = torch.where(got_stam, new_perks | PERK_BIT["stamin_up"], new_perks)
+            new_perks = torch.where(got_dsh, new_perks | PERK_BIT["deadshot"], new_perks)
             new_max_hp = torch.where(got_jug, torch.full_like(new_max_hp, 250.0), new_max_hp)
             new_max_stam = torch.where(got_stam, torch.full_like(new_max_stam, 200.0), new_max_stam)
-            new_power = z_un[:, 3] & (torch.rand(B, device=dev) < 0.6)
-            new_points = torch.randint(1000, 4500, (B,), device=dev).float()
+            new_armor = torch.where(torch.rand(B, device=dev) < 0.55, torch.full_like(new_armor, MAX_PLAYER_ARMOR), new_armor)
+            new_power = z_un[:, 3] & (torch.rand(B, device=dev) < 0.65)
+            new_points = torch.randint(1000, 6000, (B,), device=dev).float()
 
         elif self.stage == 3:
-            # Stage 3: Full bunker macro-progression!
-            # 65% pure authentic Round 1 match start (exact browser match!),
-            # 35% randomized mid/late-game progression starts (R4..12, partial doors/points/power/perks)
-            # so late-game Power/Juggernog/PaP/high-round waves get rich training signal!
-            warm = torch.rand(B, device=dev) < 0.35
+            # Stage 3: Full 6-sector Operation Overdrive macro-progression!
+            # 60% authentic Round 1 match start (exact browser match!),
+            # 40% randomized mid/late-game progression starts (R4..20, all 6 sectors, Armor, 8 Perks, 3-Tier PaP, Bosses)
+            warm = torch.rand(B, device=dev) < 0.40
 
-            # Slight spawn jitter even on R1 so policy doesn't memorize 1 pixel
             r1_px = float(sp["x"]) + (torch.rand(B, device=dev) - 0.5) * 1.2
             r1_pz = float(sp["z"]) + (torch.rand(B, device=dev) - 0.5) * 1.2
             r1_yaw = (torch.rand(B, device=dev) - 0.5) * 0.6
 
             d_roll = torch.rand((B, self.num_doors), device=dev)
             w_doors = torch.zeros_like(new_doors)
-            w_doors[:, 0] = d_roll[:, 0] < 0.75
-            w_doors[:, 1] = d_roll[:, 1] < 0.45
-            w_doors[:, 2] = w_doors[:, 0] & (d_roll[:, 2] < 0.65)
-            w_doors[:, 3] = w_doors[:, 1] & (d_roll[:, 3] < 0.55)
+            w_doors[:, 0] = d_roll[:, 0] < 0.78
+            w_doors[:, 1] = d_roll[:, 1] < 0.55
+            w_doors[:, 2] = w_doors[:, 0] & (d_roll[:, 2] < 0.68)
+            w_doors[:, 3] = w_doors[:, 1] & (d_roll[:, 3] < 0.58)
+            if self.num_doors >= 6:
+                gen_ok = w_doors[:, 2] | w_doors[:, 3]
+                w_doors[:, 4] = gen_ok & (d_roll[:, 4] < 0.62)  # North Reactor Yard
+                w_doors[:, 5] = w_doors[:, 0] & (d_roll[:, 5] < 0.58)  # Containment Lab
             new_doors = torch.where(warm[:, None], w_doors, new_doors)
 
             z_un = self._compute_unlocked_zones(new_doors)
             node_ok = z_un[:, self.spawn_pts_zone].float()
-            sp_idx = (torch.rand((B, 34), device=dev) * node_ok).argmax(dim=1)
+            sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
             new_px = torch.where(warm, self.spawn_pts_x[sp_idx], r1_px)
             new_pz = torch.where(warm, self.spawn_pts_z[sp_idx], r1_pz)
             new_yaw = torch.where(warm, (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi, r1_yaw)
 
             w_w_idx = self.s2_weapons[torch.randint(0, len(self.s2_weapons), (B,), device=dev)]
             new_w_idx = torch.where(warm, w_w_idx, new_w_idx)
-            new_w_pap = warm & (torch.rand(B, device=dev) < 0.25)
+            pap_r = torch.rand(B, device=dev)
+            w_tier = torch.where(pap_r < 0.14, torch.full((B,), 2, dtype=torch.long, device=dev), torch.where(pap_r < 0.42, torch.ones(B, dtype=torch.long, device=dev), torch.zeros(B, dtype=torch.long, device=dev)))
+            new_w_pap_tier = torch.where(warm, w_tier, new_w_pap_tier)
             new_w2_idx = torch.where(warm, torch.full((B,), m1911, dtype=torch.long, device=dev), new_w2_idx)
-            w_round = torch.randint(4, 17, (B,), device=dev)
+            w_round = torch.randint(4, 21, (B,), device=dev)
             new_round = torch.where(warm, w_round, new_round)
             is_dog = (new_round >= 5) & ((new_round % 5) == 0)
             w_zcnt = torch.where(is_dog, (6 + (new_round // 5) * 3).clamp(max=18), (24 + (new_round - 4) * 5).clamp(max=60))
             new_z_to_spawn = torch.where(warm, w_zcnt, new_z_to_spawn)
 
-            w_power = warm & z_un[:, 3] & (torch.rand(B, device=dev) < 0.55)
+            w_power = warm & z_un[:, 3] & (torch.rand(B, device=dev) < 0.65)
             new_power = w_power
-            w_jug = warm & w_power & (torch.rand(B, device=dev) < 0.45)
-            w_spd = warm & w_power & (torch.rand(B, device=dev) < 0.30)
+            w_jug = warm & w_power & (torch.rand(B, device=dev) < 0.55)
+            w_spd = warm & w_power & (torch.rand(B, device=dev) < 0.35)
+            w_dsh = warm & w_power & (torch.rand(B, device=dev) < 0.35)
+            w_dt2 = warm & w_power & (torch.rand(B, device=dev) < 0.35)
             new_perks = torch.where(w_jug, new_perks | PERK_BIT["juggernog"], new_perks)
             new_perks = torch.where(w_spd, new_perks | PERK_BIT["speed_cola"], new_perks)
+            new_perks = torch.where(w_dsh, new_perks | PERK_BIT["deadshot"], new_perks)
+            new_perks = torch.where(w_dt2, new_perks | PERK_BIT["double_tap"], new_perks)
             new_max_hp = torch.where(w_jug, torch.full_like(new_max_hp, 250.0), new_max_hp)
-            new_points = torch.where(warm, torch.randint(1500, 7500, (B,), device=dev).float(), new_points)
+            new_armor = torch.where(warm & (torch.rand(B, device=dev) < 0.55), torch.full_like(new_armor, MAX_PLAYER_ARMOR), new_armor)
+            new_points = torch.where(warm, torch.randint(1500, 14500, (B,), device=dev).float(), new_points)
 
         # Apply masked updates
         new_zones = self._compute_unlocked_zones(new_doors)
@@ -662,6 +762,7 @@ class VectorizedZombiesEnv:
 
         self.max_hp = torch.where(mask, new_max_hp, self.max_hp)
         self.hp = torch.where(mask, new_max_hp, self.hp)
+        self.armor = torch.where(mask, new_armor, self.armor)
         self.max_stamina = torch.where(mask, new_max_stam, self.max_stamina)
         self.stamina = torch.where(mask, new_max_stam, self.stamina)
         self.sprint_exhausted = torch.where(mask, torch.zeros_like(self.sprint_exhausted), self.sprint_exhausted)
@@ -673,17 +774,17 @@ class VectorizedZombiesEnv:
         self.ep_steps = torch.where(mask, torch.zeros_like(self.ep_steps), self.ep_steps)
 
         self.w_idx = torch.where(mask, new_w_idx, self.w_idx)
-        self.w_pap = torch.where(mask, new_w_pap, self.w_pap)
+        self.w_pap_tier = torch.where(mask, new_w_pap_tier, self.w_pap_tier)
         self.w2_idx = torch.where(mask, new_w2_idx, self.w2_idx)
-        self.w2_pap = torch.where(mask, new_w2_pap, self.w2_pap)
-        new_mag = torch.where(new_w_pap, self.w_pap_mag[new_w_idx], self.w_mag[new_w_idx])
-        new_res = torch.where(new_w_pap, self.w_pap_res[new_w_idx], self.w_res[new_w_idx])
+        self.w2_pap_tier = torch.where(mask, new_w2_pap_tier, self.w2_pap_tier)
+        new_mag = self._w_mag_max(new_w_idx, new_w_pap_tier)
+        new_res = self._w_res_max(new_w_idx, new_w_pap_tier)
         self.mag = torch.where(mask, new_mag, self.mag)
         self.reserve = torch.where(mask, new_res, self.reserve)
         safe_w2 = new_w2_idx.clamp(min=0)
         self.w2_mag = torch.where(mask, torch.where(new_w2_idx >= 0, self.w_mag[safe_w2], torch.zeros_like(self.w2_mag)), self.w2_mag)
         self.w2_res = torch.where(mask, torch.where(new_w2_idx >= 0, self.w_res[safe_w2], torch.zeros_like(self.w2_res)), self.w2_res)
-        self.best_weapon_tier = torch.where(mask, self.w_quality[new_w_idx] + new_w_pap.float() * 0.25, self.best_weapon_tier)
+        self.best_weapon_tier = torch.where(mask, (self.w_quality[new_w_idx] + (new_w_pap_tier > 0).float() * 0.25).clamp(max=1.0), self.best_weapon_tier)
 
         self.reload_t = torch.where(mask, torch.zeros_like(self.reload_t), self.reload_t)
         self.reload_start_safe = torch.where(mask, torch.zeros_like(self.reload_start_safe), self.reload_start_safe)
@@ -705,12 +806,18 @@ class VectorizedZombiesEnv:
         self.box_timer = torch.where(mask, torch.zeros_like(self.box_timer), self.box_timer)
         self.pap_state = torch.where(mask, torch.zeros_like(self.pap_state), self.pap_state)
         self.pap_timer = torch.where(mask, torch.zeros_like(self.pap_timer), self.pap_timer)
+        self.pap_stored_tier = torch.where(mask, torch.zeros_like(self.pap_stored_tier), self.pap_stored_tier)
 
         self.round_num = torch.where(mask, new_round, self.round_num)
         self.z_to_spawn = torch.where(mask, new_z_to_spawn, self.z_to_spawn)
+        is_dog_r = (new_round >= 5) & ((new_round % 5) == 0)
+        is_panzer_r = (~is_dog_r) & (new_round >= 8) & ((new_round % 8) == 0)
+        is_tesla_r = (~is_dog_r) & (new_round >= 12) & ((new_round % 8) == 4)
+        new_boss = torch.where(is_panzer_r, torch.ones_like(new_round), torch.where(is_tesla_r, torch.full_like(new_round, 2), torch.zeros_like(new_round)))
+        self.boss_to_spawn = torch.where(mask, new_boss, self.boss_to_spawn)
         new_brutes = torch.where(
-            (~((new_round >= 5) & ((new_round % 5) == 0))) & (new_round >= 8) & ((new_round % 4) == 0),
-            torch.where(new_round >= 12, torch.full_like(new_round, 2), torch.ones_like(new_round)),
+            (~is_dog_r) & (new_boss == 0) & (new_round >= 10),
+            torch.where(new_round >= 16, torch.full_like(new_round, 2), torch.ones_like(new_round)),
             torch.zeros_like(new_round),
         )
         self.brutes_to_spawn = torch.where(mask, new_brutes, self.brutes_to_spawn)
@@ -720,6 +827,7 @@ class VectorizedZombiesEnv:
         # Clear zombies & power-ups for reset envs
         m2 = mask[:, None]
         self.z_alive = torch.where(m2, torch.zeros_like(self.z_alive), self.z_alive)
+        self.z_is_boss = torch.where(m2, torch.zeros_like(self.z_is_boss), self.z_is_boss)
         self.z_vx = torch.where(m2, torch.zeros_like(self.z_vx), self.z_vx)
         self.z_vz = torch.where(m2, torch.zeros_like(self.z_vz), self.z_vz)
         self.pu_active = torch.where(m2, torch.zeros_like(self.pu_active), self.pu_active)
@@ -730,7 +838,7 @@ class VectorizedZombiesEnv:
         for attr in (
             "survival_t", "kills", "headshots", "melee_kills", "grenade_kills",
             "shots_fired", "shots_hit", "wall_shots", "doors_opened_cnt",
-            "perks_bought_cnt", "weapons_bought_cnt", "pap_cnt", "pu_collected_cnt",
+            "perks_bought_cnt", "weapons_bought_cnt", "pap_cnt", "armor_bought_cnt", "boss_kills", "pu_collected_cnt",
             "kite_good_ticks", "kite_threat_ticks", "nav_clean_ticks", "nav_move_ticks",
             "safe_reloads", "total_reloads",
         ):
@@ -967,24 +1075,26 @@ class VectorizedZombiesEnv:
         perk_qr_ok = (~self.obj_is_qr[None, :]) | (self.qr_uses[:, None] < 3)
         perk_av = zone_ok & perk_pow_ok & (~perk_owned) & perk_qr_ok
 
-        # Pack-a-Punch (kind == 3)
+        # Pack-a-Punch (kind == 3, 3-Tier I/II/III matching GameEngine.ts 1:1!)
         pap_ready = (self.pap_state == 2)[:, None]
         pap_idle = (self.pap_state == 0)[:, None]
-        pap_av = self.power_on[:, None] & zone_ok & (pap_ready | (pap_idle & (~self.w_pap[:, None])))
-        pap_cost = torch.where(pap_ready, 0.0, cost)
+        pap_av = self.power_on[:, None] & zone_ok & (pap_ready | (pap_idle & (self.w_pap_tier[:, None] < 3)))
+        pap_next_c = self._pap_next_cost(self.w_pap_tier)[:, None]
+        pap_cost = torch.where(pap_ready, 0.0, pap_next_c)
         pap_pr = torch.where(pap_ready, 0.99, prio)
 
         # Wall-Buys (kind == 4)
         holds_1 = self.w_idx[:, None] == self.obj_sub_w[None, :]
         holds_2 = self.w2_idx[:, None] == self.obj_sub_w[None, :]
         wb_owned = holds_1 | holds_2
-        max_r = torch.where(self.w_pap, self.w_pap_res[self.w_idx], self.w_res[self.w_idx])[:, None]
+        max_r = self._w_res_max(self.w_idx, self.w_pap_tier)[:, None]
         low_ammo = self.reserve[:, None] < (max_r * 0.45)
         wb_av = zone_ok & ((~wb_owned) | (holds_1 & low_ammo))
-        wb_ammo_cost = torch.where(holds_1 & self.w_pap[:, None], 4500.0, cost * 0.5)
+        wb_ammo_cost = torch.where(holds_1 & (self.w_pap_tier[:, None] > 0), 4500.0, cost * 0.5)
         wb_cost = torch.where(wb_owned, wb_ammo_cost, cost)
-        has_two = (self.w2_idx >= 0)[:, None]
-        wb_pr = torch.where(wb_owned, 0.55, torch.where(has_two, 0.45, 0.78))
+        has_mule = ((self.perks_mask & PERK_BIT["mule_kick"]) != 0)[:, None]
+        slots_full = (self.w2_idx >= 0)[:, None] & (~has_mule)
+        wb_pr = torch.where(wb_owned, 0.55, torch.where(slots_full, 0.45, 0.78))
 
         # Mystery Box Pads (kind == 5)
         box_ready = (self.box_state == 2)[:, None]
@@ -994,6 +1104,13 @@ class VectorizedZombiesEnv:
         box_cost = torch.where(box_ready, 0.0, cost)
         box_pr = torch.where(box_ready, 0.99, prio)
 
+        # Armor Benches (kind == 6: available when armor < 50% maxArmor = 75, matching GameEngine.ts!)
+        armor_av = zone_ok & (self.armor[:, None] < MAX_PLAYER_ARMOR * 0.5)
+
+        # Ammo Cache Crates (kind == 7: available when reserve < 35% maxReserve, matching GameEngine.ts!)
+        ammo_av = zone_ok & (self.reserve[:, None] < (max_r * 0.35))
+        ammo_cost = self._ammo_cache_cost(self.w_idx, self.w_pap_tier)[:, None]
+
         avail = (
             (self.obj_is_door[None, :] & door_av)
             | (self.obj_is_power[None, :] & pow_av)
@@ -1001,9 +1118,26 @@ class VectorizedZombiesEnv:
             | (self.obj_is_pap[None, :] & pap_av)
             | (self.obj_is_wb[None, :] & wb_av)
             | (self.obj_is_box[None, :] & box_av)
+            | (self.obj_is_armor[None, :] & armor_av)
+            | (self.obj_is_ammo[None, :] & ammo_av)
         )
-        dyn_cost = torch.where(self.obj_is_pap[None, :], pap_cost, torch.where(self.obj_is_wb[None, :], wb_cost, torch.where(self.obj_is_box[None, :], box_cost, cost)))
-        dyn_prio = torch.where(self.obj_is_door[None, :], door_pr, torch.where(self.obj_is_pap[None, :], pap_pr, torch.where(self.obj_is_wb[None, :], wb_pr, torch.where(self.obj_is_box[None, :], box_pr, prio))))
+        dyn_cost = torch.where(
+            self.obj_is_pap[None, :], pap_cost,
+            torch.where(
+                self.obj_is_wb[None, :], wb_cost,
+                torch.where(
+                    self.obj_is_box[None, :], box_cost,
+                    torch.where(self.obj_is_ammo[None, :], ammo_cost, cost),
+                ),
+            ),
+        )
+        dyn_prio = torch.where(
+            self.obj_is_door[None, :], door_pr,
+            torch.where(
+                self.obj_is_pap[None, :], pap_pr,
+                torch.where(self.obj_is_wb[None, :], wb_pr, torch.where(self.obj_is_box[None, :], box_pr, prio)),
+            ),
+        )
         return avail, dyn_cost, dyn_prio
 
     def _select_and_route_best_obj(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -1093,8 +1227,8 @@ class VectorizedZombiesEnv:
         row_idx = torch.arange(B, device=dev)
         s = torch.zeros((B, NN_INPUT_SIZE), dtype=torch.float32, device=dev)
 
-        cur_mag_size = torch.where(self.w_pap, self.w_pap_mag[self.w_idx], self.w_mag[self.w_idx])
-        cur_max_res = torch.where(self.w_pap, self.w_pap_res[self.w_idx], self.w_res[self.w_idx])
+        cur_mag_size = self._w_mag_max(self.w_idx, self.w_pap_tier)
+        cur_max_res = self._w_res_max(self.w_idx, self.w_pap_tier)
 
         # Egocentric basis
         sin_y = torch.sin(self.yaw)
@@ -1210,7 +1344,7 @@ class VectorizedZombiesEnv:
         s[:, 40] = (rep_f * rep_scale).clamp(-1.0, 1.0)
 
         s[:, 41] = self.power_on.float()
-        s[:, 42] = (self.w_quality[self.w_idx] + self.w_pap.float() * 0.25).clamp(0.0, 1.0)
+        s[:, 42] = (self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.25).clamp(0.0, 1.0)
         s[:, 43] = ((self.w2_idx >= 0) & ((self.w2_mag + self.w2_res) > 0.0)).float()
 
         # Bank 3 (44..55): 12-ray egocentric Lidar
@@ -1267,14 +1401,14 @@ class VectorizedZombiesEnv:
         p[:, 1] = alive_cnt / float(MAX_ZOMBIES)
         p[:, 2] = (rem_wave / 60.0).clamp(0.0, 1.5)
         p[:, 3] = torch.log1p(tot_z_hp.clamp(min=0.0) / 500.0) / 6.0
-        p[:, 4] = self.zones_unlocked.float().sum(dim=1) / 4.0
-        p[:, 5] = self.doors_open.float().sum(dim=1) / 4.0
-        p[:, 6] = self.perks_bought_cnt / 5.0
-        p[:, 7] = self.w_pap.float()
+        p[:, 4] = self.zones_unlocked.float().sum(dim=1) / float(NUM_ZONES)
+        p[:, 5] = self.doors_open.float().sum(dim=1) / float(self.num_doors)
+        p[:, 6] = self.perks_bought_cnt / 8.0
+        p[:, 7] = self.w_pap_tier.float() / 3.0
         p[:, 8] = self.best_weapon_tier
         p[:, 9] = ((self.round_num >= 5) & ((self.round_num % 5) == 0)).float()
-        p[:, 10] = (self.z_alive & self.z_is_brute).any(dim=1).float()
-        p[:, 11] = (self.box_state == 2).float()
+        p[:, 10] = (self.z_alive & (self.z_is_brute | (self.z_is_boss > 0))).any(dim=1).float()
+        p[:, 11] = (self.armor / MAX_PLAYER_ARMOR).clamp(0.0, 1.0)
         p[:, 12] = (self.pap_state == 2).float()
         p[:, 13] = (self.insta_kill_t > 0.0).float()
         p[:, 14] = float(self.stage) / 3.0
@@ -1408,7 +1542,9 @@ class VectorizedZombiesEnv:
         pap_expire = alive_env & (self.pap_state == 2) & (self.pap_timer <= 0.0)
         self.pap_state = torch.where(pap_expire, torch.zeros_like(self.pap_state), self.pap_state)
 
-        regen_ok = alive_env & (self.dmg_cd >= HEALTH_REGEN_DELAY) & (self.hp < self.max_hp)
+        has_qr_regen = (self.perks_mask & PERK_BIT["quick_revive"]) != 0
+        regen_delay = torch.where(has_qr_regen, torch.full_like(self.dmg_cd, 2.0), torch.full_like(self.dmg_cd, HEALTH_REGEN_DELAY))
+        regen_ok = alive_env & (self.dmg_cd >= regen_delay) & (self.hp < self.max_hp)
         self.hp = torch.where(regen_ok, (self.hp + self.max_hp * 0.48 * dt).clamp(max=self.max_hp), self.hp)
 
         # 3. Movement, Sprint Stamina & Sliding AABB Collisions (matches PlayerController.ts 1:1)
@@ -1474,13 +1610,13 @@ class VectorizedZombiesEnv:
         if do_switch.any():
             canceled_reload = do_switch & (self.reload_t > 0.0)
             switched_to_empty = do_switch & (self.w2_mag <= 0.0)
-            old_i, old_p, old_m, old_r = self.w_idx.clone(), self.w_pap.clone(), self.mag.clone(), self.reserve.clone()
+            old_i, old_pt, old_m, old_r = self.w_idx.clone(), self.w_pap_tier.clone(), self.mag.clone(), self.reserve.clone()
             self.w_idx = torch.where(do_switch, self.w2_idx, self.w_idx)
-            self.w_pap = torch.where(do_switch, self.w2_pap, self.w_pap)
+            self.w_pap_tier = torch.where(do_switch, self.w2_pap_tier, self.w_pap_tier)
             self.mag = torch.where(do_switch, self.w2_mag, self.mag)
             self.reserve = torch.where(do_switch, self.w2_res, self.reserve)
             self.w2_idx = torch.where(do_switch, old_i, self.w2_idx)
-            self.w2_pap = torch.where(do_switch, old_p, self.w2_pap)
+            self.w2_pap_tier = torch.where(do_switch, old_pt, self.w2_pap_tier)
             self.w2_mag = torch.where(do_switch, old_m, self.w2_mag)
             self.w2_res = torch.where(do_switch, old_r, self.w2_res)
             self.reload_t = torch.where(do_switch, torch.zeros_like(self.reload_t), self.reload_t)
@@ -1492,7 +1628,7 @@ class VectorizedZombiesEnv:
             reward -= (do_switch & (old_m > 0.0)).float() * 0.12
 
         # 5. Reloading (Speed Cola 2x reload speed; reward ONLY on reload COMPLETION, never start!)
-        cur_mag_max = torch.where(self.w_pap, self.w_pap_mag[self.w_idx], self.w_mag[self.w_idx])
+        cur_mag_max = self._w_mag_max(self.w_idx, self.w_pap_tier)
         has_speed = (self.perks_mask & PERK_BIT["speed_cola"]) != 0
         was_reloading = self.reload_t > 0.0
         self.reload_t = (self.reload_t - dt).clamp(min=0.0)
@@ -1532,19 +1668,23 @@ class VectorizedZombiesEnv:
         idle_empty = alive_env & (self.mag <= 0.0) & (self.reserve > 0.0) & (self.reload_t <= 0.0)
         reward -= idle_empty.float() * 0.06
 
-        # 6. Firing with EXPLICIT 3D WALL-OCCLUDED RAYCAST + Recoil + Spread + Penetration + Splash!
+        # 6. Firing with EXPLICIT 3D WALL-OCCLUDED RAYCAST + 3-Tier PaP + Deadshot/PhD/Mule + Wunderwaffe Chain!
         pts_mult = torch.where(self.double_pts_t > 0.0, 2.0, 1.0)
         insta = self.insta_kill_t > 0.0
         has_dt2 = (self.perks_mask & PERK_BIT["double_tap"]) != 0
+        has_dsh = (self.perks_mask & PERK_BIT["deadshot"]) != 0
+        has_phd = (self.perks_mask & PERK_BIT["phd_slider"]) != 0
+        has_mule = (self.perks_mask & PERK_BIT["mule_kick"]) != 0
         do_fire = alive_env & wants_fire & (self.fire_cd <= 0.0) & (self.reload_t <= 0.0) & (self.mag >= 1.0)
         if do_fire.any():
-            rpm = torch.where(self.w_pap, self.w_pap_rpm[self.w_idx], self.w_rpm[self.w_idx]) * torch.where(has_dt2, 1.33, 1.0)
+            rpm = self._w_rpm_val(self.w_idx, self.w_pap_tier) * torch.where(has_dt2, 1.33, 1.0)
             self.fire_cd = torch.where(do_fire, 60.0 / rpm.clamp(min=30.0), self.fire_cd)
             self.mag = torch.where(do_fire, (self.mag - 1.0).clamp(min=0.0), self.mag)
             self.shots_fired += do_fire.float()
 
-            # Weapon spread jitter (ADS tighter than hipfire, matching WeaponSystem.ts!)
-            spread = torch.where(wants_ads, self.w_ads_spread[self.w_idx], self.w_hip_spread[self.w_idx])
+            # Weapon spread jitter (ADS tighter than hipfire; Deadshot Daiquiri -40% spread & recoil!)
+            dsh_ctrl = torch.where(has_dsh, 0.60, 1.0)
+            spread = torch.where(wants_ads, self.w_ads_spread[self.w_idx], self.w_hip_spread[self.w_idx]) * dsh_ctrl
             sp_yaw = torch.randn(B, device=dev) * spread * 0.55
             sp_pit = torch.randn(B, device=dev) * spread * 0.55
             eff_yaw = self.yaw + sp_yaw
@@ -1555,10 +1695,10 @@ class VectorizedZombiesEnv:
             ly = torch.sin(eff_pit)
             lz = -torch.cos(eff_yaw) * cos_ep
 
-            # Apply authentic permanent recoil climb (PlayerController.applyRecoil: +recoilPitch * 0.18)
+            # Apply authentic permanent recoil climb (PlayerController.applyRecoil: +recoilPitch * 0.18 * Deadshot)
             self.pitch = torch.where(
                 do_fire,
-                (self.pitch + self.w_recoil_p[self.w_idx] * 0.18).clamp(-0.85, 0.65),
+                (self.pitch + self.w_recoil_p[self.w_idx] * 0.18 * dsh_ctrl).clamp(-0.85, 0.65),
                 self.pitch,
             )
 
@@ -1584,10 +1724,14 @@ class VectorizedZombiesEnv:
             perp_h = torch.sqrt((d3_h - proj_h * proj_h).clamp(min=0.0))
             perp_b = torch.sqrt((d3_b - proj_b * proj_b).clamp(min=0.0))
 
-            # Exact hitbox radii matching ZombieManager.ts (0.25 head / 0.36 body; shotgun cone slightly wider)
+            # Exact hitbox radii matching ZombieManager.ts (boss weakpoint head radius slightly larger!)
             is_shotgun = (self.w_pellets[self.w_idx] > 1.0)[:, None]
             is_thunder = self.w_is_thunder[self.w_idx]
-            base_head_r = torch.where(self.z_is_brute, torch.full_like(perp_h, 0.34), torch.full_like(perp_h, 0.26))
+            base_head_r = torch.where(
+                self.z_is_boss > 0,
+                torch.full_like(perp_h, 0.42),
+                torch.where(self.z_is_brute, torch.full_like(perp_h, 0.34), torch.full_like(perp_h, 0.26)),
+            )
             head_rad = torch.where(is_shotgun, base_head_r + 0.12, base_head_r)
             body_rad = torch.where(is_shotgun, self.z_radius + 0.24, self.z_radius + 0.04)
 
@@ -1604,18 +1748,17 @@ class VectorizedZombiesEnv:
 
             any_hit = (hit_head | hit_body) & do_fire[:, None]
 
-            # Penetration support (standard=1, PaP=2..3, sniper=4..6, Thundergun=24)
+            # Penetration support (standard=1, PaP I/II/III=2..5, sniper=4..8, Thundergun=24)
             hit_order = torch.where(any_hit, proj_b, torch.full_like(proj_b, 1e9))
             best_d, best_z = hit_order.min(dim=1)
             did_hit = do_fire & (best_d < 1e8)
 
-            # Primary + penetrating hits (up to 3 targets cleanly on GPU, or all for Thundergun)
-            pen = torch.where(self.w_pap, self.w_pap_pen[self.w_idx], self.w_pen[self.w_idx])
+            pen = self._w_pen_val(self.w_idx, self.w_pap_tier)
             top_d, top_z = torch.topk(hit_order, k=3, dim=1, largest=False)  # [B, 3]
             pen_ranks = torch.arange(3, device=dev)[None, :]
             valid_top = (top_d < 1e8) & (pen_ranks < pen[:, None])
 
-            base_dmg = torch.where(self.w_pap, self.w_pap_dmg[self.w_idx], self.w_dmg[self.w_idx])
+            base_dmg = self._w_damage(self.w_idx, self.w_pap_tier)
             base_dmg = base_dmg * torch.where(has_dt2 & (~is_thunder), 2.0, 1.0)
             pellet_factor = torch.where(
                 self.w_pellets[self.w_idx] > 1.0,
@@ -1633,12 +1776,28 @@ class VectorizedZombiesEnv:
                 z_hit_mask[row_idx, zk] = z_hit_mask[row_idx, zk] | vk
                 z_hs_mask[row_idx, zk] = z_hs_mask[row_idx, zk] | (vk & hit_head[row_idx, zk])
 
-            dmg_per_z = base_dmg[:, None] * pellet_factor[:, None] * torch.where(z_hs_mask, self.w_hs_mult[self.w_idx][:, None], torch.ones_like(z_dx))
-            dmg_per_z = torch.where(insta[:, None], torch.full_like(dmg_per_z, 99999.0), dmg_per_z)
+            # Deadshot Daiquiri: +35% headshot & boss weakpoint damage!
+            hs_mult = self.w_hs_mult[self.w_idx] * torch.where(has_dsh, 1.35, 1.0)
+            dmg_per_z = base_dmg[:, None] * pellet_factor[:, None] * torch.where(z_hs_mask, hs_mult[:, None], torch.ones_like(z_dx))
 
-            # Explosive splash for Ray Gun / PaP M1911 (Mustang & Sally)
-            sp_rad = torch.where(self.w_pap, self.w_pap_splash_r[self.w_idx], self.w_splash_r[self.w_idx])
-            sp_dmg = torch.where(self.w_pap, self.w_pap_splash_d[self.w_idx], self.w_splash_d[self.w_idx])
+            # Wunderwaffe DG-2 Chain Lightning (arcs to nearby living zombies within 5.5m!)
+            chain_lim = torch.where(self.w_pap_tier > 0, self.w_pap_chain[self.w_idx] + (self.w_pap_tier - 1).clamp(min=0) * 2, self.w_chain[self.w_idx])
+            has_chain = did_hit & (chain_lim > 0)
+            if has_chain.any():
+                cx_t = self.z_x[row_idx, best_z][:, None]
+                cz_t = self.z_z[row_idx, best_z][:, None]
+                cd2 = (self.z_x - cx_t) ** 2 + (self.z_z - cz_t) ** 2
+                in_chain = has_chain[:, None] & self.z_alive & (cd2 <= 5.5 * 5.5)
+                dmg_per_z = torch.where(in_chain, torch.maximum(dmg_per_z, base_dmg[:, None]), dmg_per_z)
+                z_hit_mask = z_hit_mask | in_chain
+
+            # Insta-Kill (never insta-kills full-HP Panzer/Tesla bosses; deals heavy bonus instead!)
+            is_boss_col = self.z_is_boss > 0
+            dmg_per_z = torch.where(insta[:, None] & (~is_boss_col), torch.full_like(dmg_per_z, 99999.0), dmg_per_z)
+
+            # Explosive splash for Ray Gun / PaP M1911 (PhD Slider grants self-explosive immunity!)
+            sp_rad = torch.where(self.w_pap_tier > 0, self.w_pap_splash_r[self.w_idx], self.w_splash_r[self.w_idx])
+            sp_dmg = self._w_splash_dmg(self.w_idx, self.w_pap_tier)
             has_splash = do_fire & (sp_rad > 0.1)
             if has_splash.any():
                 imp_t = torch.where(did_hit, best_d, wall_t)
@@ -1650,9 +1809,8 @@ class VectorizedZombiesEnv:
                 dmg_per_z = torch.where(in_sp, dmg_per_z + sp_dmg[:, None] * sp_fall, dmg_per_z)
                 z_hit_mask = z_hit_mask | in_sp
                 did_hit = did_hit | in_sp.any(dim=1)
-                # Mild point-blank self-splash risk (classic Ray Gun feel)
                 self_sp_d = torch.sqrt(((imp_x - self.px) ** 2 + (imp_z - self.pz) ** 2).clamp(min=1e-8))
-                self_hurt = has_splash & (self_sp_d < 2.1)
+                self_hurt = has_splash & (~has_phd) & (self_sp_d < 2.1)
                 self.hp = torch.where(self_hurt, (self.hp - (1.0 - self_sp_d / 2.1) * 20.0).clamp(min=1.0), self.hp)
 
             prev_alive = self.z_alive.clone()
@@ -1662,16 +1820,24 @@ class VectorizedZombiesEnv:
 
             kill_cnt = killed_mask.float().sum(dim=1)
             hs_kill_cnt = (killed_mask & z_hs_mask).float().sum(dim=1)
+            boss_kill_cnt = (killed_mask & is_boss_col).float().sum(dim=1)
             body_kill_cnt = kill_cnt - hs_kill_cnt
             nonfatal_hits = (z_hit_mask & (~killed_mask)).float().sum(dim=1)
             hs_hit_any = (z_hit_mask & z_hs_mask).any(dim=1)
 
-            pts_gain = (nonfatal_hits * 10.0 + body_kill_cnt * 60.0 + hs_kill_cnt * 100.0) * pts_mult
+            pts_gain = (nonfatal_hits * 10.0 + body_kill_cnt * 60.0 + hs_kill_cnt * 100.0 + boss_kill_cnt * 1000.0) * pts_mult
             self.points += pts_gain
             self.total_points += pts_gain
             self.shots_hit += did_hit.float()
             self.kills += kill_cnt
             self.headshots += hs_kill_cnt
+            self.boss_kills += boss_kill_cnt
+
+            # Mule Kick: 20% chance on kill to recover ammo!
+            mule_proc = has_mule & (kill_cnt > 0.0) & (torch.rand(B, device=dev) < 0.20)
+            if mule_proc.any():
+                max_r_now = self._w_res_max(self.w_idx, self.w_pap_tier)
+                self.reserve = torch.where(mule_proc, (self.reserve + (cur_mag_max * 0.25).clamp(min=2.0)).clamp(max=max_r_now), self.reserve)
 
             # Track & strongly penalize shooting walls / firing blindly with no LOS!
             missed = do_fire & (~did_hit)
@@ -1679,12 +1845,12 @@ class VectorizedZombiesEnv:
             self.wall_shots += hit_close_wall.float()
 
             reward += did_hit.float() * 0.35 + hs_hit_any.float() * 0.55
-            reward += body_kill_cnt * 2.2 + hs_kill_cnt * 4.2
+            reward += body_kill_cnt * 2.2 + hs_kill_cnt * 4.2 + boss_kill_cnt * 18.0
             reward -= missed.float() * 0.16
             reward -= (hit_close_wall & (self.last_best_head_align < 0.15)).float() * 0.18
 
-            # Random 9% Power-Up drop on kill
-            did_kill = kill_cnt > 0.0
+            # Random 9% Power-Up drop on kill (guaranteed drop on Boss kill!)
+            did_kill = (kill_cnt > 0.0)
             self._maybe_spawn_powerup(did_kill, self.z_x[row_idx, best_z], self.z_z[row_idx, best_z])
 
         # 7. Melee Knife (150 dmg, +130 kill pts!)
@@ -1776,7 +1942,7 @@ class VectorizedZombiesEnv:
 
                 if is_max.any():
                     self.mag = torch.where(is_max, cur_mag_max, self.mag)
-                    max_r = torch.where(self.w_pap, self.w_pap_res[self.w_idx], self.w_res[self.w_idx])
+                    max_r = self._w_res_max(self.w_idx, self.w_pap_tier)
                     self.reserve = torch.where(is_max, max_r, self.reserve)
                     self.grenades = torch.where(is_max, torch.full_like(self.grenades, 4.0), self.grenades)
                 self.insta_kill_t = torch.where(is_insta, torch.full_like(self.insta_kill_t, 30.0), self.insta_kill_t)
@@ -1818,11 +1984,14 @@ class VectorizedZombiesEnv:
         self.kite_threat_ticks += under_threat.float()
         self.kite_good_ticks += good_kite.float()
 
-        # Anti-corner-camping & anti-spinning penalties
+        # Anti-corner-camping, anti-spinning & horizon pitch discipline (no ceiling/floor staring between waves!)
         cornered = under_threat & (near_d_post < 6.0) & ((self.last_lidar_open <= 2.0) | (spd_now < 0.9))
         wild_spin = alive_env & (turn_yaw_raw.abs() > 0.85) & (self.last_best_head_align < 0.1) & (near_d_post > 6.0)
+        no_target_view = alive_env & (self.last_z1_los < 0.5) & (self.last_best_head_align < 0.05) & (near_d_post > 5.0)
+        bad_idle_pitch = no_target_view & (self.pitch.abs() > 0.22)
         reward -= cornered.float() * (0.10 if self.stage == 2 else 0.05)
         reward -= wild_spin.float() * 0.015
+        reward -= torch.where(bad_idle_pitch, (self.pitch.abs() - 0.22) * 0.04, torch.zeros_like(reward))
 
         # Loop coverage bonus (visiting fresh 3m cells while kiting prevents micro-oscillation)
         cell_x = ((self.px + 30.0) / 3.0).long().clamp(0, 19)
@@ -1951,7 +2120,7 @@ class VectorizedZombiesEnv:
             self.power_on = self.power_on | is_pow
             reward += is_pow.float() * 42.0
 
-        # Kind 2: Perk-a-Cola
+        # Kind 2: Perk-a-Cola (all 8 v2.0 perks!)
         is_perk = act & (kind == 2)
         if is_perk.any():
             self.perks_mask = torch.where(is_perk, self.perks_mask | sub, self.perks_mask)
@@ -1959,14 +2128,22 @@ class VectorizedZombiesEnv:
             got_spd = is_perk & (sub == PERK_BIT["speed_cola"])
             got_dt2 = is_perk & (sub == PERK_BIT["double_tap"])
             got_stam = is_perk & (sub == PERK_BIT["stamin_up"])
+            got_dsh = is_perk & (sub == PERK_BIT["deadshot"])
+            got_mule = is_perk & (sub == PERK_BIT["mule_kick"])
+            got_phd = is_perk & (sub == PERK_BIT["phd_slider"])
             self.max_hp = torch.where(got_jug, torch.full_like(self.max_hp, 250.0), self.max_hp)
             self.hp = torch.where(got_jug, self.max_hp, self.hp)
             self.max_stamina = torch.where(got_stam, torch.full_like(self.max_stamina, 200.0), self.max_stamina)
             self.stamina = torch.where(got_stam, self.max_stamina, self.stamina)
             self.perks_bought_cnt += is_perk.float()
-            reward += is_perk.float() * 16.0 + got_jug.float() * 34.0 + (got_spd | got_dt2 | got_stam).float() * 10.0
+            reward += (
+                is_perk.float() * 16.0
+                + got_jug.float() * 34.0
+                + (got_spd | got_dt2 | got_stam | got_dsh).float() * 12.0
+                + (got_mule | got_phd).float() * 8.0
+            )
 
-        # Kind 3: Pack-a-Punch (authentic 2-step deposit -> 3.2s -> claim; capped bonus to prevent farming!)
+        # Kind 3: Pack-a-Punch 3-Tier I -> II -> III (authentic 2-step deposit -> 3.2s -> claim!)
         is_pap = act & (kind == 3)
         if is_pap.any():
             claiming = is_pap & (self.pap_state == 2)
@@ -1975,49 +2152,62 @@ class VectorizedZombiesEnv:
                 self.pap_state = torch.where(depositing, torch.ones_like(self.pap_state), self.pap_state)
                 self.pap_timer = torch.where(depositing, torch.full_like(self.pap_timer, 3.2), self.pap_timer)
                 self.pap_stored_w = torch.where(depositing, self.w_idx, self.pap_stored_w)
-                reward += (depositing & (self.pap_cnt < 2.0)).float() * 4.0
+                self.pap_stored_tier = torch.where(depositing, (self.w_pap_tier + 1).clamp(max=3), self.pap_stored_tier)
+                reward += (depositing & (self.pap_cnt < 4.0)).float() * 5.0
             if claiming.any():
                 pw = self.pap_stored_w
+                pt = self.pap_stored_tier
                 self.w_idx = torch.where(claiming, pw, self.w_idx)
-                self.w_pap = torch.where(claiming, torch.ones_like(self.w_pap), self.w_pap)
-                self.mag = torch.where(claiming, self.w_pap_mag[pw], self.mag)
-                self.reserve = torch.where(claiming, self.w_pap_res[pw], self.reserve)
+                self.w_pap_tier = torch.where(claiming, pt, self.w_pap_tier)
+                self.mag = torch.where(claiming, self._w_mag_max(pw, pt), self.mag)
+                self.reserve = torch.where(claiming, self._w_res_max(pw, pt), self.reserve)
                 self.reload_t = torch.where(claiming, torch.zeros_like(self.reload_t), self.reload_t)
                 self.pap_state = torch.where(claiming, torch.zeros_like(self.pap_state), self.pap_state)
                 self.pap_cnt += claiming.float()
-                self.best_weapon_tier = torch.maximum(self.best_weapon_tier, torch.where(claiming, (self.w_quality[pw] + 0.25).clamp(max=1.0), self.best_weapon_tier))
-                reward += (claiming & (self.pap_cnt <= 2.0)).float() * 44.0
+                self.best_weapon_tier = torch.maximum(
+                    self.best_weapon_tier,
+                    torch.where(claiming, (self.w_quality[pw] + 0.25).clamp(max=1.0), self.best_weapon_tier),
+                )
+                tier_bonus = torch.where(pt >= 3, 70.0, torch.where(pt == 2, 55.0, 44.0))
+                reward += torch.where(claiming & (self.pap_cnt <= 4.0), tier_bonus, torch.zeros_like(reward))
 
-        # Kind 4: Wall-Buy (anti-farm: reward genuine tier upgrades & low-ammo refills; penalize junk swaps!)
+        # Kind 4: Wall-Buy (STRICT protected weapon economy: never overwrite PaP / top-tier guns with cheap wall-buys!)
         is_wb = act & (kind == 4)
         if is_wb.any():
             safe_sub_w = sub.clamp(0, len(self.weapon_ids) - 1)
             already_1 = is_wb & (self.w_idx == safe_sub_w)
             already_2 = is_wb & (self.w2_idx == safe_sub_w)
             new_gun = is_wb & (~already_1) & (~already_2)
-            max_r1 = torch.where(self.w_pap, self.w_pap_res[self.w_idx], self.w_res[self.w_idx])
+            max_r1 = self._w_res_max(self.w_idx, self.w_pap_tier)
             low_res_before = self.reserve < (max_r1 * 0.35)
             self.reserve = torch.where(already_1, max_r1, self.reserve)
 
+            cur_w_qual = self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.30
             new_tier = self.w_quality[safe_sub_w]
             is_upgrade = new_gun & (new_tier > self.best_weapon_tier + 0.05)
+            lost_elite = new_gun & (self.w2_idx >= 0) & ((self.w_pap_tier > 0) | (cur_w_qual >= 0.68)) & (new_tier < cur_w_qual - 0.05)
 
             fill_s2 = new_gun & (self.w2_idx < 0)
             self.w2_idx = torch.where(fill_s2, self.w_idx, self.w2_idx)
-            self.w2_pap = torch.where(fill_s2, self.w_pap, self.w2_pap)
+            self.w2_pap_tier = torch.where(fill_s2, self.w_pap_tier, self.w2_pap_tier)
             self.w2_mag = torch.where(fill_s2, self.mag, self.w2_mag)
             self.w2_res = torch.where(fill_s2, self.reserve, self.w2_res)
 
             self.w_idx = torch.where(new_gun, safe_sub_w, self.w_idx)
-            self.w_pap = torch.where(new_gun, torch.zeros_like(self.w_pap), self.w_pap)
+            self.w_pap_tier = torch.where(new_gun, torch.zeros_like(self.w_pap_tier), self.w_pap_tier)
             self.mag = torch.where(new_gun, self.w_mag[safe_sub_w], self.mag)
             self.reserve = torch.where(new_gun, self.w_res[safe_sub_w], self.reserve)
             self.reload_t = torch.where(new_gun, torch.zeros_like(self.reload_t), self.reload_t)
             self.weapons_bought_cnt += new_gun.float()
             self.best_weapon_tier = torch.maximum(self.best_weapon_tier, torch.where(new_gun, new_tier, self.best_weapon_tier))
-            reward += is_upgrade.float() * 14.0 + (already_1 & low_res_before).float() * 4.5 - (new_gun & (~is_upgrade)).float() * 1.5
+            reward += (
+                is_upgrade.float() * 14.0
+                + (already_1 & low_res_before).float() * 5.0
+                - (new_gun & (~is_upgrade)).float() * 7.5
+                - lost_elite.float() * 12.0
+            )
 
-        # Kind 5: Mystery Box (anti-farm: zero reward on roll, reward ONLY genuine tier upgrades!)
+        # Kind 5: Mystery Box (anti-farm + protect PaP / Wonder Weapons!)
         is_box = act & (kind == 5)
         if is_box.any():
             claiming = is_box & (self.box_state == 2)
@@ -2027,27 +2217,44 @@ class VectorizedZombiesEnv:
                 self.box_state = torch.where(rolling, torch.ones_like(self.box_state), self.box_state)
                 self.box_timer = torch.where(rolling, torch.full_like(self.box_timer, 3.2), self.box_timer)
                 self.box_rolled_w = torch.where(rolling, pick, self.box_rolled_w)
-                # Penalize gambling away points when already holding a strong mid/high-tier weapon
-                reward -= (rolling & (self.best_weapon_tier >= 0.65)).float() * 2.0
+                reward -= (rolling & (self.best_weapon_tier >= 0.72)).float() * 3.5
             if claiming.any():
                 pick = self.box_rolled_w
+                cur_w_qual = self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.30
                 new_tier = self.w_quality[pick]
                 is_upgrade = claiming & (new_tier > self.best_weapon_tier + 0.05)
+                lost_elite = claiming & (self.w2_idx >= 0) & ((self.w_pap_tier > 0) | (cur_w_qual >= 0.85)) & (new_tier < cur_w_qual - 0.05)
                 fill_s2 = claiming & (self.w2_idx < 0)
                 self.w2_idx = torch.where(fill_s2, self.w_idx, self.w2_idx)
-                self.w2_pap = torch.where(fill_s2, self.w_pap, self.w2_pap)
+                self.w2_pap_tier = torch.where(fill_s2, self.w_pap_tier, self.w2_pap_tier)
                 self.w2_mag = torch.where(fill_s2, self.mag, self.w2_mag)
                 self.w2_res = torch.where(fill_s2, self.reserve, self.w2_res)
 
                 self.w_idx = torch.where(claiming, pick, self.w_idx)
-                self.w_pap = torch.where(claiming, torch.zeros_like(self.w_pap), self.w_pap)
+                self.w_pap_tier = torch.where(claiming, torch.zeros_like(self.w_pap_tier), self.w_pap_tier)
                 self.mag = torch.where(claiming, self.w_mag[pick], self.mag)
                 self.reserve = torch.where(claiming, self.w_res[pick], self.reserve)
                 self.reload_t = torch.where(claiming, torch.zeros_like(self.reload_t), self.reload_t)
                 self.box_state = torch.where(claiming, torch.zeros_like(self.box_state), self.box_state)
                 self.weapons_bought_cnt += claiming.float()
                 self.best_weapon_tier = torch.maximum(self.best_weapon_tier, torch.where(claiming, new_tier, self.best_weapon_tier))
-                reward += is_upgrade.float() * 16.0 - (claiming & (~is_upgrade) & (self.best_weapon_tier >= 0.60)).float() * 2.0
+                reward += is_upgrade.float() * 16.0 - (claiming & (~is_upgrade) & (self.best_weapon_tier >= 0.65)).float() * 5.0 - lost_elite.float() * 12.0
+
+        # Kind 6: Armor & Tactical Bench (1000 pts -> refill 150 Ballistic Armor absorbing 60% damage!)
+        is_armor = act & (kind == 6)
+        if is_armor.any():
+            low_armor = is_armor & (self.armor < MAX_PLAYER_ARMOR * 0.5)
+            self.armor = torch.where(is_armor, torch.full_like(self.armor, MAX_PLAYER_ARMOR), self.armor)
+            self.armor_bought_cnt += is_armor.float()
+            reward += low_armor.float() * 20.0
+
+        # Kind 7: Ammo Cache Crate (refills full reserve for ANY active gun including Wonder / PaP Tier III!)
+        is_ammo = act & (kind == 7)
+        if is_ammo.any():
+            max_r1 = self._w_res_max(self.w_idx, self.w_pap_tier)
+            low_r = is_ammo & (self.reserve < max_r1 * 0.35)
+            self.reserve = torch.where(is_ammo, max_r1, self.reserve)
+            reward += low_r.float() * 9.0
 
         return reward
 
@@ -2060,7 +2267,11 @@ class VectorizedZombiesEnv:
 
         r_f = self.round_num.float()
         is_dog = (self.round_num >= 5) & ((self.round_num % 5) == 0)
-        is_brute = (~is_dog) & (self.brutes_to_spawn > 0) & ((self.z_to_spawn <= self.brutes_to_spawn) | (torch.rand(B, device=dev) < 0.25))
+        is_panzer = (~is_dog) & (self.boss_to_spawn == 1)
+        is_tesla = (~is_dog) & (self.boss_to_spawn == 2)
+        is_boss = is_panzer | is_tesla
+        boss_code = torch.where(is_panzer, torch.ones_like(self.round_num), torch.where(is_tesla, torch.full_like(self.round_num, 2), torch.zeros_like(self.round_num)))
+        is_brute = (~is_dog) & (~is_boss) & (self.brutes_to_spawn > 0) & ((self.z_to_spawn <= self.brutes_to_spawn) | (torch.rand(B, device=dev) < 0.25))
 
         # Barrier spawn (weighted toward closer unlocked barriers)
         bar_ok = self.zones_unlocked[:, self.bar_zone].float()
@@ -2070,7 +2281,7 @@ class VectorizedZombiesEnv:
         sx_std = self.bar_spawn_x[b_idx]
         sz_std = self.bar_spawn_z[b_idx]
 
-        # Hellhound spawn (at least 6m away inside unlocked zones)
+        # Hellhound & Boss open-arena spawn (at least 6m away inside unlocked zones)
         hh_ok = self.zones_unlocked[:, self.hh_spawn_zone].float()
         hh_d = torch.sqrt(((self.hh_spawn_x[None, :] - self.px[:, None]) ** 2 + (self.hh_spawn_z[None, :] - self.pz[:, None]) ** 2).clamp(min=0.5))
         hh_w = hh_ok * torch.where(hh_d >= 6.0, torch.ones_like(hh_d), torch.full_like(hh_d, 0.05))
@@ -2078,8 +2289,8 @@ class VectorizedZombiesEnv:
         sx_hh = self.hh_spawn_x[h_idx]
         sz_hh = self.hh_spawn_z[h_idx]
 
-        sx = torch.where(is_dog, sx_hh, sx_std)
-        sz = torch.where(is_dog, sz_hh, sz_std)
+        sx = torch.where(is_dog | is_boss, sx_hh, sx_std)
+        sz = torch.where(is_dog | is_boss, sz_hh, sz_std)
 
         mid_hp = 950.0 * torch.pow(torch.full_like(r_f, 1.085), (r_f - 9.0).clamp(min=0.0, max=16.0))
         late_hp = (3505.0 + (r_f - 25.0).clamp(min=0.0) * 199.5).clamp(max=5500.0)
@@ -2088,7 +2299,16 @@ class VectorizedZombiesEnv:
             150.0 + (r_f - 1.0) * 100.0,
             torch.where(self.round_num <= 25, mid_hp, late_hp),
         )
-        z_hp_new = torch.where(is_dog, (base_hp * 0.48).clamp(min=120.0), torch.where(is_brute, base_hp * 2.1, base_hp))
+        # Authentic Panzer Soldat (hp + 25% armor) & Tesla Abomination (hp + 20% armor)
+        panzer_hp = (2800.0 + r_f * 480.0).clamp(max=18000.0) * 1.25
+        tesla_hp = (3400.0 + r_f * 540.0).clamp(max=22000.0) * 1.20
+        z_hp_new = torch.where(
+            is_panzer, panzer_hp,
+            torch.where(
+                is_tesla, tesla_hp,
+                torch.where(is_dog, (base_hp * 0.48).clamp(min=120.0), torch.where(is_brute, base_hp * 2.1, base_hp)),
+            ),
+        )
 
         # Authentic ZombieManager.ts v2.0 archetype speed distribution
         roll = torch.rand(B, device=dev)
@@ -2110,12 +2330,42 @@ class VectorizedZombiesEnv:
         )
         hh_spd = 5.3 + (r_f * 0.04).clamp(max=1.0) + torch.rand(B, device=dev) * 0.40
         brute_spd = 2.05 + ((r_f - 8.0).clamp(min=0.0) * 0.04).clamp(max=0.55)
-        z_spd_new = torch.where(is_dog, hh_spd, torch.where(is_brute, brute_spd, std_spd))
+        z_spd_new = torch.where(
+            is_panzer, torch.full_like(r_f, 2.45),
+            torch.where(
+                is_tesla, torch.full_like(r_f, 2.65),
+                torch.where(is_dog, hh_spd, torch.where(is_brute, brute_spd, std_spd)),
+            ),
+        )
 
-        z_head_new = torch.where(is_dog, torch.full_like(r_f, 0.72), torch.where(is_brute, torch.full_like(r_f, 2.08), torch.full_like(r_f, 1.64)))
-        z_rad_new = torch.where(is_dog, torch.full_like(r_f, 0.44), torch.where(is_brute, torch.full_like(r_f, 0.56), torch.full_like(r_f, 0.36)))
-        z_dmg_new = torch.where(is_brute, torch.full_like(r_f, 65.0), torch.full_like(r_f, 45.0))
-        z_rng_new = torch.where(is_dog, torch.full_like(r_f, 1.65), torch.where(is_brute, torch.full_like(r_f, 1.78), torch.full_like(r_f, 1.48)))
+        z_head_new = torch.where(
+            is_panzer, torch.full_like(r_f, 2.15),
+            torch.where(
+                is_tesla, torch.full_like(r_f, 2.32),
+                torch.where(is_dog, torch.full_like(r_f, 0.72), torch.where(is_brute, torch.full_like(r_f, 2.08), torch.full_like(r_f, 1.64))),
+            ),
+        )
+        z_rad_new = torch.where(
+            is_panzer, torch.full_like(r_f, 0.72),
+            torch.where(
+                is_tesla, torch.full_like(r_f, 0.78),
+                torch.where(is_dog, torch.full_like(r_f, 0.44), torch.where(is_brute, torch.full_like(r_f, 0.56), torch.full_like(r_f, 0.36))),
+            ),
+        )
+        z_dmg_new = torch.where(
+            is_panzer, torch.full_like(r_f, 55.0),
+            torch.where(
+                is_tesla, torch.full_like(r_f, 60.0),
+                torch.where(is_brute, torch.full_like(r_f, 65.0), torch.full_like(r_f, 45.0)),
+            ),
+        )
+        z_rng_new = torch.where(
+            is_panzer, torch.full_like(r_f, 2.10),
+            torch.where(
+                is_tesla, torch.full_like(r_f, 2.25),
+                torch.where(is_dog, torch.full_like(r_f, 1.65), torch.where(is_brute, torch.full_like(r_f, 1.78), torch.full_like(r_f, 1.48))),
+            ),
+        )
 
         self.z_alive[rows, free_z] = torch.where(can_spawn, torch.ones(B, dtype=torch.bool, device=dev), self.z_alive[rows, free_z])
         self.z_x[rows, free_z] = torch.where(can_spawn, sx, self.z_x[rows, free_z])
@@ -2131,9 +2381,12 @@ class VectorizedZombiesEnv:
         self.z_atk_rng[rows, free_z] = torch.where(can_spawn, z_rng_new, self.z_atk_rng[rows, free_z])
         self.z_is_hound[rows, free_z] = torch.where(can_spawn, is_dog, self.z_is_hound[rows, free_z])
         self.z_is_brute[rows, free_z] = torch.where(can_spawn, is_brute, self.z_is_brute[rows, free_z])
+        self.z_is_boss[rows, free_z] = torch.where(can_spawn, boss_code, self.z_is_boss[rows, free_z])
         self.z_atk_cd[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_atk_cd[rows, free_z])
 
-        self.z_to_spawn = torch.where(can_spawn, self.z_to_spawn - 1, self.z_to_spawn)
+        # Boss spawns alongside the wave without consuming a normal zombie slot
+        self.z_to_spawn = torch.where(can_spawn & (~is_boss), self.z_to_spawn - 1, self.z_to_spawn)
+        self.boss_to_spawn = torch.where(can_spawn & is_boss, torch.zeros_like(self.boss_to_spawn), self.boss_to_spawn)
         self.brutes_to_spawn = torch.where(can_spawn & is_brute, (self.brutes_to_spawn - 1).clamp(min=0), self.brutes_to_spawn)
 
     def _update_zombies(self, alive_env: torch.Tensor, dt: float) -> torch.Tensor:
@@ -2143,7 +2396,7 @@ class VectorizedZombiesEnv:
 
         # Round transitions
         alive_cnt = self.z_alive.sum(dim=1)
-        round_clear = alive_env & (self.z_to_spawn <= 0) & (alive_cnt == 0)
+        round_clear = alive_env & (self.z_to_spawn <= 0) & (self.boss_to_spawn <= 0) & (alive_cnt == 0)
         starting_between = round_clear & (self.between_round_t <= 0.0)
         self.between_round_t = torch.where(starting_between, torch.full_like(self.between_round_t, 3.0), self.between_round_t)
         was_between = self.between_round_t > 0.0
@@ -2165,19 +2418,23 @@ class VectorizedZombiesEnv:
                 ),
             )
             self.z_to_spawn = torch.where(next_round, torch.where(is_dog, dog_cnt, norm_cnt), self.z_to_spawn)
+            is_panzer_r = (~is_dog) & (self.round_num >= 8) & ((self.round_num % 8) == 0)
+            is_tesla_r = (~is_dog) & (self.round_num >= 12) & ((self.round_num % 8) == 4)
+            new_boss = torch.where(is_panzer_r, torch.ones_like(self.round_num), torch.where(is_tesla_r, torch.full_like(self.round_num, 2), torch.zeros_like(self.round_num)))
+            self.boss_to_spawn = torch.where(next_round, new_boss, self.boss_to_spawn)
             new_brutes = torch.where(
-                (~is_dog) & (self.round_num >= 8) & ((self.round_num % 4) == 0),
-                torch.where(self.round_num >= 12, torch.full_like(self.round_num, 2), torch.ones_like(self.round_num)),
+                (~is_dog) & (new_boss == 0) & (self.round_num >= 10),
+                torch.where(self.round_num >= 16, torch.full_like(self.round_num, 2), torch.ones_like(self.round_num)),
                 torch.zeros_like(self.round_num),
             )
             self.brutes_to_spawn = torch.where(next_round, new_brutes, self.brutes_to_spawn)
             self.grenades = torch.where(next_round, (self.grenades + 2.0).clamp(max=4.0), self.grenades)
             reward += next_round.float() * (22.0 + r_f * 6.0)
 
-        # Spawn new zombies
+        # Spawn new zombies & scheduled round boss (MAX_ACTIVE_HELLHOUNDS = 6!)
         self.spawn_cd = (self.spawn_cd - dt).clamp(min=0.0)
-        cap = torch.where((self.round_num >= 5) & ((self.round_num % 5) == 0), torch.full((B,), 8, device=dev), torch.full((B,), MAX_ZOMBIES, device=dev))
-        can_spawn = alive_env & (self.z_to_spawn > 0) & (alive_cnt < cap) & (self.spawn_cd <= 0.0)
+        cap = torch.where((self.round_num >= 5) & ((self.round_num % 5) == 0), torch.full((B,), MAX_ACTIVE_HELLHOUNDS, device=dev), torch.full((B,), MAX_ZOMBIES, device=dev))
+        can_spawn = alive_env & ((self.z_to_spawn > 0) | (self.boss_to_spawn > 0)) & (alive_cnt < cap) & (self.spawn_cd <= 0.0)
         if can_spawn.any():
             self._spawn_one_zombie_batch(can_spawn)
             spawn_interval = (1.5 - self.round_num.float() * 0.08).clamp(min=0.45)
@@ -2239,7 +2496,11 @@ class VectorizedZombiesEnv:
             hit_dmg = (can_hit.float() * self.z_atk_dmg).sum(dim=1)
             hits = can_hit.float().sum(dim=1)
             got_hit = hits > 0.0
-            self.hp = torch.where(got_hit, self.hp - hit_dmg, self.hp)
+            # Authentic v2.0 Armor Vest: absorbs 60% of incoming damage into ballistic armor plates!
+            absorb = torch.minimum(self.armor, hit_dmg * 0.60)
+            self.armor = torch.where(got_hit, (self.armor - absorb).clamp(min=0.0), self.armor)
+            hp_dmg = hit_dmg - absorb
+            self.hp = torch.where(got_hit, self.hp - hp_dmg, self.hp)
             self.dmg_cd = torch.where(got_hit, torch.zeros_like(self.dmg_cd), self.dmg_cd)
             reward -= hits * 3.0
 

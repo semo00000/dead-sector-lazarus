@@ -192,7 +192,9 @@ for (let i = 0; i < md.doors.length; i++) {{
 const interactables: SensorWorldSnapshot['interactables'] = [
   {{ x: md.doors[1].x, z: md.doors[1].z, cost: md.doors[1].cost, priority: 0.85, canUseNow: true, zone: 'courtyard', doorIndex: 1 }},
   {{ x: md.doors[2].x, z: md.doors[2].z, cost: md.doors[2].cost, priority: 0.85, canUseNow: true, zone: 'armory', doorIndex: 2 }},
+  {{ x: md.doors[5].x, z: md.doors[5].z, cost: md.doors[5].cost, priority: 0.85, canUseNow: true, zone: 'armory', doorIndex: 5 }},
   {{ x: md.perkMachines[0].x, z: md.perkMachines[0].z, cost: md.perks.quick_revive.cost, priority: 0.68, canUseNow: true, zone: 'courtyard' }},
+  {{ x: md.armorBenches[0].x, z: md.armorBenches[0].z, cost: 1000, priority: 0.84, canUseNow: true, zone: 'courtyard' }},
   {{ x: md.wallBuys[0].x, z: md.wallBuys[0].z, cost: md.wallBuys[0].cost, priority: 0.78, canUseNow: true, zone: 'courtyard' }},
   {{ x: md.wallBuys[1].x, z: md.wallBuys[1].z, cost: md.wallBuys[1].cost, priority: 0.78, canUseNow: true, zone: 'courtyard' }},
   {{ x: md.wallBuys[2].x, z: md.wallBuys[2].z, cost: md.wallBuys[2].cost, priority: 0.78, canUseNow: true, zone: 'armory' }},

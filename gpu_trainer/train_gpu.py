@@ -133,6 +133,8 @@ def evaluate_policy_unseen(
         "powerRate": round(env.power_on.float().mean().item(), 3),
         "jugRate": round(((env.perks_mask & 2) != 0).float().mean().item(), 3),
         "papRate": round((env.pap_cnt > 0).float().mean().item(), 3),
+        "armorAvg": round(env.armor_bought_cnt.mean().item(), 1),
+        "bossKills": round(env.boss_kills.mean().item(), 2),
     }
     return metrics, extra
 
@@ -278,6 +280,7 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
     ckpt_path = Path(args.ckpt) if args.ckpt else (ckpt_dir / "lazarus_gru_latest.pt")
 
     start_upd = 0
+    gen_offset = 0
     history: list[dict[str, Any]] = []
     tactics: list[dict[str, Any]] = []
     total_episodes = 0
@@ -294,6 +297,7 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
         obs_norm.var.copy_(ckpt["obs_var"].to(device))
         obs_norm.count = float(ckpt["obs_count"])
         start_upd = int(ckpt.get("update", 0))
+        gen_offset = int(ckpt.get("gen_offset", 0))
         history = list(ckpt.get("history", []))
         tactics = list(ckpt.get("tactics", []))
         total_episodes = int(ckpt.get("total_episodes", 0))
@@ -302,9 +306,9 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
         resumed_best_metrics = ckpt.get("best_metrics")
         resumed_best_score = ckpt.get("best_score_ever")
         resumed_optim_state = ckpt.get("optimizer")
-        print(f"  [RESUME] Restored PyTorch checkpoint at Update {start_upd} from {ckpt_path}")
+        print(f"  [RESUME] Restored PyTorch checkpoint at Update {start_upd} (Gen {gen_offset + start_upd}) from {ckpt_path}")
     else:
-        # Capture Gen 1 untrained baseline milestone before any gradient steps
+        # Capture Gen 1 untrained baseline milestone (or preserve existing Gen 1 if warm-starting!)
         gen1_b64 = ac.actor.export_f16_b64()
         m1, _ = evaluate_policy_unseen(
             gen1_b64, device, eval_envs=min(16, args.eval_seeds), episode_steps=min(1600, args.eval_steps), seed=9101
@@ -321,6 +325,49 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
             f"  [GEN 1 BASELINE] Unseen Fit {m1['fitness']:,} | R{m1['roundReached']} | "
             f"Kills {m1['kills']} | Acc {m1['accuracy']*100:.0f}%"
         )
+        if args.init_from and Path(args.init_from).exists():
+            src_bundle = load_trained_brains_ts(args.init_from)
+            src_champ = next(m for m in src_bundle["milestones"] if m["id"] == "champion")
+            gen_offset = int(src_bundle.get("totalGenerations", 360))
+            history = list(src_bundle.get("history", []))
+            tactics = list(src_bundle.get("discoveredTactics", []))
+            total_episodes = int(src_bundle.get("totalEpisodesSimulated", 0))
+            ac.actor.load_f16_b64(src_champ["weightsF16B64"])
+            # Restore running obs normalizer from the warm-started actor so input distribution stays exact!
+            obs_norm.mean.copy_(ac.actor.obs_mean.to(device))
+            inv_s = ac.actor.obs_inv_std.to(device).clamp(min=1e-3)
+            obs_norm.var.copy_((1.0 / inv_s) ** 2)
+            obs_norm.count = 1_000_000.0
+            # Tighter exploration std when warm-starting from an already-accurate policy
+            with torch.no_grad():
+                ac.log_std.copy_(torch.tensor([-0.95, -0.95, -1.05, -1.10], dtype=torch.float32, device=device))
+            m_ws, ex_ws = evaluate_policy_unseen(
+                ac.actor.export_f16_b64(), device, eval_envs=min(8, args.eval_seeds), episode_steps=min(8000, args.eval_steps), seed=9505
+            )
+            milestones_by_id["stage_1"] = make_brain_json(
+                "stage_1",
+                "Gen 70 — Stage 1 Marksman",
+                70,
+                next((m["weightsF16B64"] for m in src_bundle["milestones"] if m["id"] == "stage_1"), ac.actor.export_f16_b64()),
+                next((m["metrics"] for m in src_bundle["milestones"] if m["id"] == "stage_1"), m_ws),
+                "Stage 1 Precision Marksman checkpoint.",
+            )
+            milestones_by_id["stage_2"] = make_brain_json(
+                "stage_2",
+                f"Gen {gen_offset} — v1.0 Champion Baseline",
+                gen_offset,
+                ac.actor.export_f16_b64(),
+                m_ws,
+                f"Transferred v1.0 Champion on 6-sector v2.0 map: R{m_ws['roundReached']} (max R{int(ex_ws['maxRound'])}), {m_ws['kills']} kills, {int(round(m_ws['headshotRate']*100))}% HS, {int(round(m_ws['accuracy']*100))}% acc.",
+            )
+            resumed_best_b64 = ac.actor.export_f16_b64()
+            resumed_best_metrics = m_ws
+            print(
+                f"  [WARM-START] Loaded {args.init_from} (Gen {gen_offset}) -> v2.0 Unseen R{m_ws['roundReached']:.1f} (max R{int(ex_ws['maxRound'])}) | "
+                f"K={m_ws['kills']} HS={m_ws['headshotRate']*100:.0f}% Acc={m_ws['accuracy']*100:.0f}% "
+                f"D={m_ws['doorsOpened']:.1f} Pwr={ex_ws['powerRate']*100:.0f}% Prk={m_ws['perksBought']:.1f} "
+                f"Arm={ex_ws['armorAvg']:.1f} Wb={m_ws['weaponsBought']:.1f} PaP={m_ws['packAPunches']:.1f} Boss={ex_ws['bossKills']:.2f} | Fit={m_ws['fitness']:,}"
+            )
 
     optimizer = torch.optim.AdamW(ac.parameters(), lr=args.ppo_lr, eps=1e-5, weight_decay=1e-4)
     if resumed_optim_state is not None:
@@ -396,18 +443,19 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
             # Capture stage transition milestone on unseen seeds before switching!
             snap_b64 = ac.actor.export_f16_b64()
             m_snap, ex_snap = evaluate_policy_unseen(
-                snap_b64, device, eval_envs=args.eval_seeds, episode_steps=args.eval_steps, seed=9202 + cur_stage
+                snap_b64, device, eval_envs=min(8, args.eval_seeds), episode_steps=min(8000, args.eval_steps), seed=9202 + cur_stage
             )
             ms_id = f"stage_{cur_stage}"
+            ms_gen = gen_offset + upd - 1
             ms_name = (
-                f"Gen {upd - 1} — Stage 1 Marksman"
+                f"Gen {ms_gen} — Stage 1 Marksman"
                 if cur_stage == 1
-                else f"Gen {upd - 1} — Stage 2 Horde Kiter"
+                else f"Gen {ms_gen} — Stage 2 Horde Kiter"
             )
             milestones_by_id[ms_id] = make_brain_json(
                 ms_id,
                 ms_name,
-                upd - 1,
+                ms_gen,
                 snap_b64,
                 m_snap,
                 (
@@ -439,16 +487,17 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
         for pg in optimizer.param_groups:
             pg["lr"] = lr_now
 
-        # Stage-aware annealed entropy (higher exploration at stage starts, crisp focus at end of Stage 3)
+        # Stage-aware annealed entropy (crisper when warm-starting an already skilled policy)
+        ws_scale = 0.55 if args.init_from else 1.0
         if cur_stage == 1:
             s_prog = (upd - 1) / max(1, s1_end - 1)
-            ent_coef = 0.014 * (1.0 - s_prog) + 0.006 * s_prog
+            ent_coef = (0.014 * (1.0 - s_prog) + 0.006 * s_prog) * ws_scale
         elif cur_stage == 2:
             s_prog = (upd - s1_end - 1) / max(1, args.stage2_updates - 1)
-            ent_coef = 0.010 * (1.0 - s_prog) + 0.004 * s_prog
+            ent_coef = (0.010 * (1.0 - s_prog) + 0.004 * s_prog) * ws_scale
         else:
             s_prog = (upd - s2_end - 1) / max(1, args.stage3_updates - 1)
-            ent_coef = 0.007 * (1.0 - s_prog) + 0.002 * s_prog
+            ent_coef = (0.007 * (1.0 - s_prog) + 0.002 * s_prog) * ws_scale
 
         # 1. Collect T steps of continuous streaming rollouts with per-env auto-reset!
         ac.eval()
@@ -482,8 +531,8 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                 obs = next_obs
                 priv = env.get_privileged_state()
 
-            # Update running observation normalizer (freeze late in Stage 3 for final polish)
-            if cur_stage < 3 or upd < s2_end + int(args.stage3_updates * 0.75):
+            # Update running observation normalizer (keep frozen when warm-starting an already-calibrated actor, or late in Stage 3)
+            if (not args.init_from) and (cur_stage < 3 or upd < s2_end + int(args.stage3_updates * 0.75)):
                 obs_norm.update(b_obs)
                 ac.actor.set_obs_norm(obs_norm.mean, obs_norm.inv_std())
 
@@ -552,12 +601,32 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                 pg_loss = torch.maximum(pg1, pg2).mean()
                 v_loss = 0.5 * F.smooth_l1_loss(val_norm, c_ret_norm[:, mb])
                 ent_mean = ent.mean()
-                loss = pg_loss + vf_coef * v_loss - ent_coef * ent_mean
+                # When warm-starting an elite actor with a fresh critic, warm up critic-only for 8 updates!
+                is_critic_warmup = bool(args.init_from) and upd <= 8
+                if is_critic_warmup:
+                    loss = vf_coef * v_loss
+                else:
+                    loss = pg_loss + vf_coef * v_loss - ent_coef * ent_mean
 
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
+                if is_critic_warmup:
+                    for p_a in ac.actor.parameters():
+                        p_a.grad = None
+                    ac.log_std.grad = None
+                    # Temporarily zero weight_decay on actor groups? Better: restore actor params after step or only step critic!
                 torch.nn.utils.clip_grad_norm_(ac.parameters(), 0.5)
-                optimizer.step()
+                if is_critic_warmup:
+                    with torch.no_grad():
+                        saved_actor = [p.detach().clone() for p in ac.actor.parameters()]
+                        saved_ls = ac.log_std.detach().clone()
+                    optimizer.step()
+                    with torch.no_grad():
+                        for p, s_p in zip(ac.actor.parameters(), saved_actor):
+                            p.copy_(s_p)
+                        ac.log_std.copy_(saved_ls)
+                else:
+                    optimizer.step()
 
                 last_pg_loss = float(pg_loss.item())
                 last_v_loss = float(v_loss.item())
@@ -567,21 +636,23 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                 break
 
         # 4. Periodic Unseen-Seed Deterministic Evaluation & Champion Tracking
-        do_eval = (upd == 1) or (upd % args.eval_every == 0) or (upd == total_updates)
+        do_eval = (upd == 1 and not args.init_from) or (upd % args.eval_every == 0) or (upd == total_updates)
         if do_eval:
             cur_b64 = ac.actor.export_f16_b64()
-            mid_envs = args.eval_seeds if upd == total_updates else min(16, args.eval_seeds)
+            mid_envs = min(12, args.eval_seeds) if upd == total_updates else min(8, args.eval_seeds)
+            mid_steps = min(9000, args.eval_steps) if upd == total_updates else min(8000, args.eval_steps)
             m_eval, ex = evaluate_policy_unseen(
                 cur_b64,
                 device,
                 eval_envs=mid_envs,
-                episode_steps=args.eval_steps,
+                episode_steps=mid_steps,
                 seed=9505,
             )
-            tactics = update_discovered_tactics(tactics, upd, m_eval)
+            disp_gen = gen_offset + upd
+            tactics = update_discovered_tactics(tactics, disp_gen, m_eval)
             history.append(
                 {
-                    "generation": upd,
+                    "generation": disp_gen,
                     "bestFitness": m_eval["fitness"],
                     "avgFitness": int(round(m_eval["fitness"] * 0.88)),
                     "bestRound": m_eval["roundReached"],
@@ -595,13 +666,16 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                 }
             )
 
-            # Champion selection score strongly rewards unseen round reached + survival + macro progression
+            # Champion selection score strongly rewards unseen round reached + survival + v2.0 macro progression
             champ_score = (
                 float(m_eval["fitness"])
-                + float(m_eval["roundReached"]) * 650.0
-                + (800.0 if m_eval["powerActivated"] else 0.0)
-                + float(m_eval["perksBought"]) * 300.0
-                + float(m_eval["packAPunches"]) * 600.0
+                + float(m_eval["roundReached"]) * 750.0
+                + (900.0 if m_eval["powerActivated"] else 0.0)
+                + float(m_eval["perksBought"]) * 320.0
+                + float(m_eval["packAPunches"]) * 750.0
+                + float(ex["armorAvg"]) * 300.0
+                + float(ex["bossKills"]) * 900.0
+                - max(0.0, float(m_eval["weaponsBought"]) - 6.0) * 180.0
             )
             is_new_best = champ_score > best_score_ever
             if is_new_best:
@@ -617,8 +691,9 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                 f"R{m_eval['roundReached']:4.1f} (max R{int(ex['maxRound']):2d}) | "
                 f"K={m_eval['kills']:3d} HS={m_eval['headshotRate']*100:2.0f}% Acc={m_eval['accuracy']*100:2.0f}% "
                 f"Wall={ex['wallShotRate']*100:2.0f}% | "
-                f"Kite={m_eval['kitingScore']*100:2.0f}% Doors={m_eval['doorsOpened']:.1f} "
-                f"Pwr={ex['powerRate']*100:2.0f}% Perks={m_eval['perksBought']:.1f} PaP={m_eval['packAPunches']:.1f} | "
+                f"Kite={m_eval['kitingScore']*100:2.0f}% D={m_eval['doorsOpened']:.1f} "
+                f"Pwr={ex['powerRate']*100:2.0f}% Prk={m_eval['perksBought']:.1f} Arm={ex['armorAvg']:.1f} "
+                f"Wb={m_eval['weaponsBought']:.1f} PaP={m_eval['packAPunches']:.1f} Boss={ex['bossKills']:.1f} | "
                 f"Surv={m_eval['survivalSeconds']:5.1f}s | Fit={m_eval['fitness']:6d} | "
                 f"Ent={last_ent:4.2f} KL={approx_kl:.3f} | {sps:,.0f} sps{star}",
                 flush=True,
@@ -633,6 +708,7 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
                     "obs_var": obs_norm.var.cpu(),
                     "obs_count": obs_norm.count,
                     "update": upd,
+                    "gen_offset": gen_offset,
                     "history": history,
                     "tactics": tactics,
                     "total_episodes": total_episodes,
@@ -645,7 +721,7 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
             )
             if args.save_every > 0 and upd % args.save_every == 0 and upd < total_updates:
                 _export_bundle(
-                    args, device, best_b64, best_metrics, upd, B, total_episodes, history, tactics, milestones_by_id, gpu_tag
+                    args, device, best_b64, best_metrics, gen_offset + upd, B, total_episodes, history, tactics, milestones_by_id, gpu_tag
                 )
         elif upd % args.log_every == 0:
             elapsed = time.perf_counter() - t0
@@ -662,7 +738,7 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
     final_metrics, final_ex = evaluate_policy_unseen(
         best_b64, device, eval_envs=args.eval_seeds, episode_steps=args.eval_steps, seed=9707
     )
-    tactics = update_discovered_tactics(tactics, total_updates, final_metrics)
+    tactics = update_discovered_tactics(tactics, gen_offset + total_updates, final_metrics)
     print("=" * 80)
     print(
         f"  FINAL UNSEEN CHAMPION EVAL ({args.eval_seeds} seeds, up to {args.eval_steps * AI_DECISION_DT:.0f}s):\n"
@@ -671,14 +747,15 @@ def train_recurrent_ppo(args: argparse.Namespace, device: torch.device) -> dict[
         f"{final_metrics['accuracy']*100:.1f}% Acc | {final_ex['wallShotRate']*100:.1f}% Wall-Shots | {final_metrics['meleeKills']} Melee\n"
         f"    Macro         : {final_metrics['doorsOpened']:.1f} Doors | Power {final_ex['powerRate']*100:.0f}% | "
         f"Jugg {final_ex['jugRate']*100:.0f}% | {final_metrics['perksBought']:.1f} Perks | "
-        f"{final_metrics['weaponsBought']:.1f} Guns | {final_metrics['packAPunches']:.1f} PaP\n"
+        f"{final_ex['armorAvg']:.1f} Armor | {final_metrics['weaponsBought']:.1f} Guns | "
+        f"{final_metrics['packAPunches']:.1f} PaP | {final_ex['bossKills']:.2f} Bosses\n"
         f"    Survival      : {final_metrics['survivalSeconds']:.1f}s | Kite {final_metrics['kitingScore']*100:.1f}% | "
         f"Nav {final_metrics['navigationScore']*100:.1f}% | SafeReload {final_metrics['safeReloadScore']*100:.1f}% | Fit {final_metrics['fitness']:,}"
     )
     print("=" * 80)
 
     return _export_bundle(
-        args, device, best_b64, final_metrics, total_updates, B, total_episodes, history, tactics, milestones_by_id, gpu_tag
+        args, device, best_b64, final_metrics, gen_offset + total_updates, B, total_episodes, history, tactics, milestones_by_id, gpu_tag
     )
 
 
@@ -758,6 +835,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-every", type=int, default=5, help="Print training stats every N updates")
     p.add_argument("--save-every", type=int, default=40, help="Export trainedBrains.ts every N updates")
     p.add_argument("--seed", type=int, default=2026, help="Base RNG seed")
+    p.add_argument("--init-from", default="", help="Optional trainedBrains.ts to warm-start actor weights + obs norm")
     p.add_argument("--ckpt", default="", help="Optional custom PyTorch checkpoint path")
     p.add_argument("--out", default=default_out, help="Output trainedBrains.ts path")
     return p.parse_args()
