@@ -101,6 +101,35 @@ const doors = MAP_DATA.doors.map((d) => ({
   connects: d.connects,
 }));
 
+// Door-linked crouch maintenance vent grates (exact 1:1 parity with MapBuilder.ts)
+const doorIdxById = Object.fromEntries(doors.map((d, i) => [d.id, i]));
+const ventGrates = [
+  {
+    id: 'vent_armory_lab',
+    linkedDoorId: 'door_armory_lab',
+    linkedDoorIdx: doorIdxById['door_armory_lab'],
+    minX: -26.0 - 0.3,
+    maxX: -26.0 + 0.3,
+    minY: 0,
+    maxY: 1.45,
+    minZ: 14.4 - 0.9,
+    maxZ: 14.4 + 0.9,
+    blocksBullets: true,
+  },
+  {
+    id: 'vent_generator_reactor',
+    linkedDoorId: 'door_generator_reactor',
+    linkedDoorIdx: doorIdxById['door_generator_reactor'],
+    minX: -10.1 - 0.9,
+    maxX: -10.1 + 0.9,
+    minY: 0,
+    maxY: 1.45,
+    minZ: -24.0 - 0.3,
+    maxZ: -24.0 + 0.3,
+    blocksBullets: true,
+  },
+];
+
 const navGraph = serializeNavGraphForExport();
 const allOpenMask = (1 << doors.length) - 1;
 
@@ -122,12 +151,15 @@ const payload = {
   zones: MAP_DATA.zones,
   walls,
   doors,
+  ventGrates,
   barriers: MAP_DATA.barriers,
   wallBuys: MAP_DATA.wallBuys,
   perkMachines: MAP_DATA.perkMachines,
   mysteryBoxPads: MAP_DATA.mysteryBoxPads,
   armorBenches: MAP_DATA.armorBenches,
   ammoCaches: MAP_DATA.ammoCaches,
+  overrideRelays: MAP_DATA.overrideRelays,
+  corridorTraps: MAP_DATA.corridorTraps,
   powerSwitch: MAP_DATA.powerSwitch,
   packAPunch: MAP_DATA.packAPunch,
   hellhoundSpawns: MAP_DATA.hellhoundSpawns,

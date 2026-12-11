@@ -2,10 +2,12 @@ import type {
   AmmoCacheDef,
   ArmorBenchDef,
   BarrierWindowDef,
+  CorridorTrapDef,
   DoorDef,
   LightDef,
   MapDefinition,
   MysteryBoxPadDef,
+  OverrideRelayDef,
   PackAPunchDef,
   PerkMachineDef,
   PowerSwitchDef,
@@ -671,6 +673,64 @@ const AMMO_CACHES: AmmoCacheDef[] = [
   },
 ];
 
+const OVERRIDE_RELAYS: OverrideRelayDef[] = [
+  {
+    id: 'relay_armory',
+    name: 'West Armory Relay Alpha',
+    zone: 'armory',
+    x: -19.0,
+    z: 4.0,
+    chargeDuration: 10.0,
+  },
+  {
+    id: 'relay_corridor',
+    name: 'East Mess Relay Beta',
+    zone: 'corridor',
+    x: 22.2,
+    z: 4.0,
+    chargeDuration: 10.0,
+  },
+  {
+    id: 'relay_lab',
+    name: 'Containment Lab Relay Gamma',
+    zone: 'containment_lab',
+    x: -33.0,
+    z: 4.0,
+    chargeDuration: 10.0,
+  },
+];
+
+const CORRIDOR_TRAPS: CorridorTrapDef[] = [
+  {
+    id: 'trap_west_spine',
+    name: 'West Armory Arc-Trap',
+    zone: 'courtyard',
+    switchX: -10.8,
+    switchZ: 12.6,
+    minX: -13.6,
+    maxX: -10.4,
+    minZ: 8.0,
+    maxZ: 12.0,
+    cost: 1000,
+    duration: 14.0,
+    cooldown: 35.0,
+  },
+  {
+    id: 'trap_east_spine',
+    name: 'East Mess Plasma-Trap',
+    zone: 'courtyard',
+    switchX: 10.8,
+    switchZ: 12.6,
+    minX: 10.4,
+    maxX: 13.6,
+    minZ: 8.0,
+    maxZ: 12.0,
+    cost: 1000,
+    duration: 14.0,
+    cooldown: 35.0,
+  },
+];
+
 const LIGHTS: LightDef[] = [
   // Courtyard
   { x: -2.8, y: 1.4, z: 8.2, color: 0xff7a22, intensity: 28, distance: 19, zone: 'courtyard', mode: 'fire' },
@@ -754,6 +814,8 @@ export const MAP_DATA: MapDefinition = {
   packAPunch: PACK_A_PUNCH,
   armorBenches: ARMOR_BENCHES,
   ammoCaches: AMMO_CACHES,
+  overrideRelays: OVERRIDE_RELAYS,
+  corridorTraps: CORRIDOR_TRAPS,
   lights: LIGHTS,
   hellhoundSpawns: HELLHOUND_SPAWNS,
 };

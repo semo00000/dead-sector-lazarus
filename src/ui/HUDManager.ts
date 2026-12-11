@@ -17,6 +17,8 @@ import type {
 export interface HUDCallbacks {
   onDeploy(difficulty: DifficultyMode): void;
   onDeployAI?(difficulty: DifficultyMode): void;
+  onDeploySquadAI?(difficulty: DifficultyMode): void;
+  onDeployCoop3AI?(difficulty: DifficultyMode): void;
   onResume(): void;
   onRestart(): void;
   onReturnTitle(): void;
@@ -209,7 +211,10 @@ const KEYBINDS_HTML = `
   <div class="ds-keybind-item"><span>Reload / Melee Knife</span><span class="ds-kbd">R / V</span></div>
   <div class="ds-keybind-item"><span>Frag Grenade (Hold to Cook)</span><span class="ds-kbd">G</span></div>
   <div class="ds-keybind-item"><span>Monkey Bomb Decoy</span><span class="ds-kbd">T</span></div>
-  <div class="ds-keybind-item"><span>Interact / Repair Barrier</span><span class="ds-kbd">F / E</span></div>
+  <div class="ds-keybind-item"><span>Interact / Revive / Repair</span><span class="ds-kbd">F / E</span></div>
+  <div class="ds-keybind-item"><span>Field Upgrade (Co-Op)</span><span class="ds-kbd">Q</span></div>
+  <div class="ds-keybind-item"><span>Squad POV / Tac-Cam</span><span class="ds-kbd">1-4 / 5</span></div>
+  <div class="ds-keybind-item"><span>AI Pilot Takeover / HUD</span><span class="ds-kbd">TAB / N</span></div>
   <div class="ds-keybind-item"><span>Switch Weapon</span><span class="ds-kbd">1 / 2 / 3 / SCROLL</span></div>
   <div class="ds-keybind-item"><span>Minimap / Pause</span><span class="ds-kbd">M / P / ESC</span></div>
   <div class="ds-keybind-item"><span>Fallback Look (No Lock)</span><span class="ds-kbd">DRAG / ARROWS</span></div>
@@ -282,6 +287,28 @@ export class HUDManager {
   private minimapFrameEl!: HTMLElement;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx: CanvasRenderingContext2D | null = null;
+  private missionCardEl!: HTMLElement;
+  private missionTitleEl!: HTMLElement;
+  private missionDetailEl!: HTMLElement;
+  private missionBarFillEl!: HTMLElement;
+  private squadStripEl!: HTMLElement;
+  private squadCamEl!: HTMLElement;
+  private squadCardEls: Array<{
+    root: HTMLElement;
+    call: HTMLElement;
+    pts: HTMLElement;
+    hp: HTMLElement;
+    arm: HTMLElement;
+    status: HTMLElement;
+    meta: HTMLElement;
+  }> = [];
+  private prevSquadKeys: string[] = ['', '', '', ''];
+  private prevSquadCamLabel = '';
+  private prevMissionKey = '';
+  private fieldPillEl!: HTMLElement;
+  private fieldFillEl!: HTMLElement;
+  private fieldTextEl!: HTMLElement;
+  private prevFieldKey = '';
 
   // Top-center HUD (Boss Bar, Power-ups, Pointer Lock, Announcements)
   private pointerPillEl!: HTMLElement;
@@ -494,6 +521,85 @@ export class HUDManager {
       this.drawMinimap(state.minimap);
     }
 
+    // 5b. v4 Squad Status Strip & 3-Step Mission Tracker (zero-innerHTML dirty-checked DOM updates)
+    if (state.mission) {
+      const wardenPct =
+        state.mission.stage === 2 && state.activeBoss && state.activeBoss.maxHp > 0
+          ? Math.round((1 - state.activeBoss.hp / state.activeBoss.maxHp) * 100)
+          : state.mission.stage === 2
+            ? 15
+            : 100;
+      const pct = state.mission.completed
+        ? 100
+        : state.mission.stage === 0
+          ? 12
+          : state.mission.stage === 1
+            ? Math.round(((state.mission.relaysDone + state.mission.activeRelayProgress) / 3) * 100)
+            : wardenPct;
+      const mKey = `${state.mission.title}|${state.mission.detail}|${pct}`;
+      if (mKey !== this.prevMissionKey) {
+        this.prevMissionKey = mKey;
+        this.missionCardEl.classList.add('is-visible');
+        this.missionTitleEl.textContent = state.mission.title;
+        this.missionDetailEl.textContent = state.mission.detail;
+        this.missionBarFillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      }
+    } else if (this.prevMissionKey !== '') {
+      this.prevMissionKey = '';
+      this.missionCardEl.classList.remove('is-visible');
+    }
+
+    if (state.squad && state.squad.length > 0) {
+      this.squadStripEl.classList.add('is-visible');
+      const camLabel = state.cameraLabel ?? 'CO-OP SQUAD • [Q] AETHER SHROUD';
+      if (camLabel !== this.prevSquadCamLabel) {
+        this.prevSquadCamLabel = camLabel;
+        this.squadCamEl.textContent = camLabel;
+      }
+      const roleColors: Record<string, string> = {
+        alpha: '#38bdf8',
+        bravo: '#34d399',
+        charlie: '#f59e0b',
+        delta: '#a855f7',
+      };
+      for (let i = 0; i < this.squadCardEls.length; i++) {
+        const card = this.squadCardEls[i];
+        const m = state.squad[i];
+        if (!m) {
+          card.root.style.display = 'none';
+          continue;
+        }
+        card.root.style.display = '';
+        const hpPct = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100)));
+        const armPct = Math.max(0, Math.min(100, Math.round((m.armor / Math.max(1, m.maxArmor)) * 100)));
+        const fldPct = Math.round(m.fieldCharge * 100);
+        const bleedSec = Math.round(m.bleedoutFrac * 30);
+        const key = `${m.activeCam ? 1 : 0}|${m.isDowned ? 1 : 0}|${m.fieldActive ? 1 : 0}|${m.points}|${hpPct}|${armPct}|${fldPct}|${m.kills}|${bleedSec}|${m.weaponName}|${m.papTier}`;
+        if (key === this.prevSquadKeys[i]) continue;
+        this.prevSquadKeys[i] = key;
+
+        const c = roleColors[m.role] ?? '#38bdf8';
+        card.root.style.setProperty('--sq-accent', c);
+        card.root.classList.toggle('is-cam', Boolean(m.activeCam));
+        card.root.classList.toggle('is-downed', Boolean(m.isDowned));
+        card.call.textContent = `[${m.index + 1}] ${m.callsign}${m.isHuman ? ' (YOU)' : ''}`;
+        card.pts.textContent = `$${m.points}`;
+        card.hp.style.width = `${hpPct}%`;
+        card.arm.style.width = `${armPct}%`;
+        card.status.textContent = m.isDowned
+          ? bleedSec <= 0
+            ? 'BLED OUT'
+            : `DOWNED ${bleedSec}s`
+          : m.fieldActive
+            ? m.fieldUpgradeLabel
+            : `${m.weaponName}${m.papTier > 0 ? ` +${m.papTier}` : ''}`;
+        card.meta.textContent = `${m.kills}K • ${fldPct}%`;
+      }
+    } else if (this.prevSquadCamLabel !== '') {
+      this.prevSquadCamLabel = '';
+      this.squadStripEl.classList.remove('is-visible');
+    }
+
     // 6. Top-center: Pointer-lock pill, Boss Bar, Power-ups, Announcement
     const showPointerPill = !state.pointerLocked && state.phase === 'playing';
     if (showPointerPill !== this.prevPointerLocked) {
@@ -505,7 +611,8 @@ export class HUDManager {
     this.tickAnnouncements(now);
 
     // 7. Center: Crosshair, Hitmarker, Grenade Cook, Floating Interact Prompt, Downed Bar
-    this.crosshairEl.style.opacity = state.isAds || state.isDowned ? '0' : '1';
+    this.crosshairEl.style.opacity = state.isAds || state.isDowned || state.isTacCam ? '0' : '1';
+    this.weaponPanelEl.style.opacity = state.isTacCam ? '0' : '1';
     const spreadPx = Math.max(5, Math.min(72, state.crosshairSpread));
     const s = spreadPx.toFixed(1);
     this.chTop.style.transform = `translateY(-${s}px)`;
@@ -716,6 +823,29 @@ export class HUDManager {
       this.monkeyGroupEl.classList.toggle('is-empty', monkeys <= 0);
       this.monkeyGroupEl.classList.toggle('is-ready', monkeys > 0);
     }
+
+    // Field Upgrade [Q] Pill (Squad / Co-Op Modes)
+    if (state.fieldUpgrade) {
+      const pct = Math.max(0, Math.min(100, Math.round(state.fieldUpgrade.charge * 100)));
+      const ready = pct >= 100 && !state.fieldUpgrade.active;
+      const fKey = `${state.fieldUpgrade.label}|${pct}|${state.fieldUpgrade.active ? 1 : 0}`;
+      if (fKey !== this.prevFieldKey) {
+        this.prevFieldKey = fKey;
+        this.fieldPillEl.classList.add('is-visible');
+        this.fieldPillEl.classList.toggle('is-ready', ready);
+        this.fieldPillEl.classList.toggle('is-active', state.fieldUpgrade.active);
+        this.fieldFillEl.style.width = `${state.fieldUpgrade.active ? 100 : pct}%`;
+        this.fieldTextEl.textContent = state.fieldUpgrade.active
+          ? 'ACTIVE'
+          : ready
+            ? 'READY'
+            : `${pct}%`;
+        this.fieldPillEl.title = `${state.fieldUpgrade.label} [Q]`;
+      }
+    } else if (this.prevFieldKey !== '') {
+      this.prevFieldKey = '';
+      this.fieldPillEl.classList.remove('is-visible', 'is-ready', 'is-active');
+    }
   }
 
   public pushPointEvent(amount: number, label?: string, isNegative?: boolean): void {
@@ -817,10 +947,25 @@ export class HUDManager {
       </div>`
     ).join('');
 
-    const showPortableDownload =
-      typeof window !== 'undefined' &&
-      (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') &&
-      !(window as unknown as { __EMBEDDED_ASSETS__?: unknown }).__EMBEDDED_ASSETS__;
+    const squadCardsMarkup = [0, 1, 2, 3]
+      .map(
+        (idx) => `
+          <div id="hud-squad-card-${idx}" class="ds-squad-card">
+            <div class="ds-squad-head">
+              <span class="ds-squad-call"></span>
+              <span class="ds-squad-pts"></span>
+            </div>
+            <div class="ds-squad-bars">
+              <div class="ds-squad-bar"><span class="is-hp"></span></div>
+              <div class="ds-squad-bar"><span class="is-arm"></span></div>
+            </div>
+            <div class="ds-squad-foot">
+              <span class="ds-squad-status"></span>
+              <span class="ds-squad-meta"></span>
+            </div>
+          </div>`
+      )
+      .join('');
 
     return `
       <!-- Full-screen FX Layer -->
@@ -837,7 +982,7 @@ export class HUDManager {
         <div id="fx-round-flash" class="ds-round-flash"></div>
       </div>
 
-      <!-- 1. TITLE SCREEN (Authentic Left-Rail CoD Lobby over Live 3D Bunker) -->
+      <!-- 1. TITLE SCREEN (Clean Left-Rail CoD Lobby over Live 3D Bunker) -->
       <section id="screen-title" class="ds-screen ds-screen-interactive ds-screen-title is-active" aria-label="Dead Sector Main Menu">
         <div class="ds-lobby-rail">
           <header class="ds-lobby-brand">
@@ -849,13 +994,20 @@ export class HUDManager {
           <nav class="ds-rail-menu" aria-label="Primary Lobby Actions">
             <button type="button" id="btn-deploy" class="ds-rail-item is-primary">
               <span class="ds-rail-label">PLAY SOLO</span>
-              <span class="ds-rail-meta">DEPLOY</span>
             </button>
 
-            <button type="button" id="btn-deploy-ai" class="ds-rail-item is-ai">
-              <span class="ds-rail-label">SPECTATE AI</span>
-              <span class="ds-rail-meta">NEURAL PILOT</span>
+            <button type="button" id="btn-deploy-coop3" class="ds-rail-item is-ai">
+              <span class="ds-rail-label">CO-OP WITH 3 AI</span>
             </button>
+
+            <div class="ds-rail-split">
+              <button type="button" id="btn-deploy-squad-ai" class="ds-rail-item is-ai is-compact">
+                <span class="ds-rail-label">4-AI SQUAD</span>
+              </button>
+              <button type="button" id="btn-deploy-ai" class="ds-rail-item is-compact">
+                <span class="ds-rail-label">SOLO AI</span>
+              </button>
+            </div>
 
             <div class="ds-diff-block">
               <div class="ds-diff-header">
@@ -870,19 +1022,16 @@ export class HUDManager {
 
             <button type="button" id="btn-manual-open" class="ds-rail-item">
               <span class="ds-rail-label">CONTROLS &amp; SETTINGS</span>
-              <span class="ds-rail-meta">AUDIO &bull; AIM</span>
             </button>
-
-            ${showPortableDownload ? '<a id="btn-download-portable" class="ds-rail-item ds-rail-link" href="./downloads/dead-sector-portable.zip" download="dead-sector-portable.zip"><span class="ds-rail-label">DOWNLOAD PORTABLE</span><span class="ds-rail-meta">.ZIP</span></a>' : ''}
           </nav>
 
           <div class="ds-lobby-hints">
             <span>WASD Move</span>
             <span>LMB Fire</span>
-            <span>RMB Aim</span>
             <span>C Slide</span>
             <span>F Interact</span>
-            <span>T Monkey</span>
+            <span>Q Field</span>
+            <span>1-5 Cam</span>
           </div>
         </div>
 
@@ -894,8 +1043,8 @@ export class HUDManager {
           </div>
           <div class="ds-lobby-card-divider"></div>
           <div class="ds-lobby-card-row">
-            <span class="ds-lobby-card-key">AI PILOT</span>
-            <span id="hud-ai-badge" class="ds-lobby-card-badge">GEN 360 GRU</span>
+            <span class="ds-lobby-card-key">AI SQUAD</span>
+            <span id="hud-ai-badge" class="ds-lobby-card-badge">GEN 360 v4 TarMAC</span>
           </div>
         </aside>
       </section>
@@ -970,6 +1119,17 @@ export class HUDManager {
               <span class="ds-meta-dot" aria-hidden="true">&bull;</span>
               <span id="hud-fps" class="ds-fps-tag">60 FPS</span>
             </div>
+          </div>
+
+          <div id="hud-mission-card" class="ds-mission-card">
+            <div id="hud-mission-title" class="ds-mission-title">STEP 1 // RESTORE GRID POWER</div>
+            <div id="hud-mission-detail" class="ds-mission-detail"></div>
+            <div class="ds-mission-track"><div id="hud-mission-fill" class="ds-mission-fill"></div></div>
+          </div>
+
+          <div id="hud-squad-strip" class="ds-squad-strip">
+            <div id="hud-squad-cam" class="ds-squad-cam-pill"></div>
+            <div class="ds-squad-grid">${squadCardsMarkup}</div>
           </div>
         </div>
 
@@ -1171,6 +1331,12 @@ export class HUDManager {
                 <span id="hud-monkey-count" class="ds-equip-count">0</span>
                 <span class="ds-equip-key">T</span>
               </div>
+
+              <div id="hud-field-pill" class="ds-field-pill" title="Field Upgrade [Q]">
+                <div id="hud-field-fill" class="ds-field-fill"></div>
+                <span id="hud-field-text" class="ds-field-text">25%</span>
+                <span class="ds-equip-key">Q</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1339,6 +1505,24 @@ export class HUDManager {
     this.fpsEl = this.q('#hud-fps');
     this.minimapFrameEl = this.q('#hud-minimap-frame');
     this.minimapCanvas = this.q<HTMLCanvasElement>('#hud-minimap');
+    this.missionCardEl = this.q('#hud-mission-card');
+    this.missionTitleEl = this.q('#hud-mission-title');
+    this.missionDetailEl = this.q('#hud-mission-detail');
+    this.missionBarFillEl = this.q('#hud-mission-fill');
+    this.squadStripEl = this.q('#hud-squad-strip');
+    this.squadCamEl = this.q('#hud-squad-cam');
+    this.squadCardEls = [0, 1, 2, 3].map((idx) => {
+      const root = this.q(`#hud-squad-card-${idx}`);
+      return {
+        root,
+        call: root.querySelector('.ds-squad-call') as HTMLElement,
+        pts: root.querySelector('.ds-squad-pts') as HTMLElement,
+        hp: root.querySelector('.is-hp') as HTMLElement,
+        arm: root.querySelector('.is-arm') as HTMLElement,
+        status: root.querySelector('.ds-squad-status') as HTMLElement,
+        meta: root.querySelector('.ds-squad-meta') as HTMLElement,
+      };
+    });
 
     this.pointerPillEl = this.q('#hud-pointer-pill');
     this.bossBarEl = this.q('#hud-boss-bar');
@@ -1424,6 +1608,9 @@ export class HUDManager {
     this.grenadeCountEl = this.q('#hud-grenade-count');
     this.monkeyGroupEl = this.q('#hud-monkeys-row');
     this.monkeyCountEl = this.q('#hud-monkey-count');
+    this.fieldPillEl = this.q('#hud-field-pill');
+    this.fieldFillEl = this.q('#hud-field-fill');
+    this.fieldTextEl = this.q('#hud-field-text');
 
     this.goSurvivedEl = this.q('#go-survived');
     this.statEls = {
@@ -1481,6 +1668,16 @@ export class HUDManager {
         this.callbacks.onDeployAI(this.selectedDifficulty);
       } else {
         this.callbacks.onDeploy(this.selectedDifficulty);
+      }
+    });
+    this.on(this.q('#btn-deploy-squad-ai'), 'click', () => {
+      if (this.callbacks.onDeploySquadAI) {
+        this.callbacks.onDeploySquadAI(this.selectedDifficulty);
+      }
+    });
+    this.on(this.q('#btn-deploy-coop3'), 'click', () => {
+      if (this.callbacks.onDeployCoop3AI) {
+        this.callbacks.onDeployCoop3AI(this.selectedDifficulty);
       }
     });
     this.on(this.q('#btn-resume'), 'click', () => {
@@ -1624,10 +1821,13 @@ export class HUDManager {
     this.prevBossKey = key;
 
     this.bossBarEl.classList.add('is-visible');
-    this.bossBarEl.classList.toggle('is-enraged', boss.phase === 2);
+    this.bossBarEl.classList.toggle('is-enraged', boss.phase >= 2);
     this.bossNameEl.textContent = boss.name.toUpperCase();
 
-    if (boss.phase === 2) {
+    if (boss.phase >= 3) {
+      this.bossStatusEl.textContent = 'PHASE III OVERDRIVE';
+      this.bossStatusEl.dataset.state = 'enraged';
+    } else if (boss.phase === 2) {
       this.bossStatusEl.textContent = 'PHASE II ENRAGED';
       this.bossStatusEl.dataset.state = 'enraged';
     } else if (boss.weakpointExposed || (boss.maxArmorHp > 0 && boss.armorHp <= 0)) {
@@ -1842,7 +2042,7 @@ export class HUDManager {
     for (const d of snap.doors) {
       const dx = toX(d.x);
       const dy = toY(d.z);
-      const isHorizontal = Math.abs(d.z + 24) < 1.2;
+      const isHorizontal = d.orientation ? d.orientation === 'x' : Math.abs(d.z + 24) < 1.2;
       ctx.fillStyle = d.isOpen ? 'rgba(34, 197, 94, 0.6)' : '#f59e0b';
       if (isHorizontal) {
         ctx.fillRect(dx - 7, dy - 3, 14, 6);
@@ -1891,20 +2091,55 @@ export class HUDManager {
       ctx.fillText('?', mx, my + 0.5);
     }
 
+    // Containment Override Relays & Boss Hazard Rings on minimap (Squad Modes)
+    if (snap.relays) {
+      for (const r of snap.relays) {
+        const rx = toX(r.x);
+        const ry = toY(r.z);
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle =
+          r.state === 'done'
+            ? '#22c55e'
+            : r.state === 'charging'
+              ? '#38bdf8'
+              : r.state === 'ready'
+                ? '#f59e0b'
+                : 'rgba(239, 68, 68, 0.5)';
+        ctx.fillRect(-5, -5, 10, 10);
+        ctx.restore();
+      }
+    }
+    if (snap.hazards) {
+      for (const hz of snap.hazards) {
+        const hx = toX(hz.x);
+        const hy = toY(hz.z);
+        const hr = Math.max(4, hz.radius * scale);
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
     // Hostiles (Bosses, Brutes, Hellhounds, Zombies)
     for (let i = 0; i < snap.zombies.length; i++) {
       const z = snap.zombies[i];
       const zx = toX(z.x);
       const zy = toY(z.z);
-      if (z.kind === 'panzer_soldat' || z.kind === 'tesla_abomination') {
+      if (z.kind === 'panzer_soldat' || z.kind === 'tesla_abomination' || z.kind === 'lazarus_warden') {
         ctx.save();
         ctx.translate(zx, zy);
         ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = z.kind === 'tesla_abomination' ? '#38bdf8' : '#ef4444';
-        ctx.fillRect(-6, -6, 12, 12);
+        ctx.fillStyle =
+          z.kind === 'lazarus_warden' ? '#f43f5e' : z.kind === 'tesla_abomination' ? '#38bdf8' : '#ef4444';
+        const sz = z.kind === 'lazarus_warden' ? 8 : 6;
+        ctx.fillRect(-sz, -sz, sz * 2, sz * 2);
         ctx.strokeStyle = '#fef08a';
         ctx.lineWidth = 2;
-        ctx.strokeRect(-6, -6, 12, 12);
+        ctx.strokeRect(-sz, -sz, sz * 2, sz * 2);
         ctx.restore();
       } else if (z.kind === 'hellhound') {
         ctx.fillStyle = '#fb923c';
@@ -1927,6 +2162,28 @@ export class HUDManager {
         ctx.beginPath();
         ctx.arc(zx, zy, 3.2, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    // Squadmate dots on minimap (color-coded by Alpha/Bravo/Charlie/Delta)
+    if (snap.squadmates) {
+      const roleColors: Record<string, string> = {
+        alpha: '#38bdf8',
+        bravo: '#34d399',
+        charlie: '#f59e0b',
+        delta: '#a855f7',
+      };
+      for (const sm of snap.squadmates) {
+        if (sm.active) continue;
+        const sx = toX(sm.x);
+        const sy = toY(sm.z);
+        ctx.fillStyle = sm.isDowned ? '#ef4444' : (roleColors[sm.role] ?? '#38bdf8');
+        ctx.beginPath();
+        ctx.arc(sx, sy, sm.isDowned ? 5.5 : 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#090c10';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
       }
     }
 

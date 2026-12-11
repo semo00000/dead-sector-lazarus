@@ -179,13 +179,31 @@ export class InteractablesManager {
 
   public setAssets(assets: LoadedAssets): void {
     this.assets = assets;
+    const disposeObject = (root: THREE.Object3D): void => {
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            for (const m of obj.material) m.dispose();
+          } else {
+            obj.material?.dispose();
+          }
+        }
+      });
+    };
     // Clear cached fallback previews so loaded Blender GLBs are used immediately
     for (const pad of this.builtMap.mysteryBoxPads) {
       this.clearChildren(pad.weaponMount);
     }
     this.clearChildren(this.builtMap.packAPunch.slotMount);
+    for (const cached of this.weaponMeshCache.values()) {
+      disposeObject(cached);
+    }
     this.weaponMeshCache.clear();
-    this.teddyMesh = null;
+    if (this.teddyMesh) {
+      disposeObject(this.teddyMesh);
+      this.teddyMesh = null;
+    }
   }
 
   public reset(): void {
@@ -1047,11 +1065,12 @@ export class InteractablesManager {
 
     ctx.player.perks.add(perkId);
     if (perkId === 'juggernog') {
-      ctx.player.maxHp = 250;
-      ctx.player.hp = Math.min(250, ctx.player.hp + 150);
+      const juggMax = ctx.player.maxHp <= 80 ? 200 : 250;
+      ctx.player.maxHp = juggMax;
+      ctx.player.hp = Math.min(juggMax, ctx.player.hp + (juggMax - 100));
     } else if (perkId === 'stamin_up') {
-      ctx.player.maxStamina = ctx.player.maxStamina * 2;
-      ctx.player.stamina = ctx.player.maxStamina;
+      ctx.player.maxStamina = 200;
+      ctx.player.stamina = 200;
     }
 
     ctx.audio.playPerkJingle(perkId);

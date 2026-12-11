@@ -19,7 +19,16 @@ import { cloneModelWithUniqueMaterials, type LoadedAssets } from './AssetLoader'
 // Public Boss, Update & Elemental Contract Types
 // ============================================================================
 
-export type BossKind = 'panzer_soldat' | 'tesla_abomination';
+export type BossKind = 'panzer_soldat' | 'tesla_abomination' | 'lazarus_warden';
+
+export interface SquadZombieTarget {
+  index: number;
+  pos: THREE.Vector3;
+  eyeY: number;
+  isDowned: boolean;
+  isCloaked: boolean;
+  aggroPriority: number; // >1 when Frenzied Guard taunt is active
+}
 
 export type BossEvent =
   | {
@@ -51,6 +60,28 @@ export type BossEvent =
       to: THREE.Vector3;
     }
   | {
+      type: 'warden_pillar_telegraph';
+      pos: THREE.Vector3;
+      radius: number;
+      duration: number;
+    }
+  | {
+      type: 'warden_pillar_strike';
+      pos: THREE.Vector3;
+      radius: number;
+    }
+  | {
+      type: 'warden_shockwave_telegraph';
+      pos: THREE.Vector3;
+      maxRadius: number;
+      duration: number;
+    }
+  | {
+      type: 'warden_shockwave';
+      pos: THREE.Vector3;
+      maxRadius: number;
+    }
+  | {
       type: 'boss_stagger';
       pos: THREE.Vector3;
       kind: BossKind;
@@ -64,10 +95,13 @@ export type BossEvent =
 export interface ZombieUpdateOptions {
   monkeyBombPos?: THREE.Vector3 | null;
   playerEyeY?: number;
+  squadTargets?: SquadZombieTarget[];
+  slowField?: { x: number; z: number; radius: number; factor: number } | null;
 }
 
 export interface ZombieUpdateResult {
   playerHits: Array<{ damage: number; from: THREE.Vector3; knockback?: number }>;
+  squadHits: Array<{ targetIndex: number; damage: number; from: THREE.Vector3; knockback?: number }>;
   barrierTornPositions: THREE.Vector3[];
   roundCompleted: boolean;
   nextRoundReady: boolean;
@@ -145,7 +179,7 @@ export function getBossKindForRound(round: number): BossKind | null {
 }
 
 function isBossKind(kind: ZombieKind): kind is BossKind {
-  return kind === 'panzer_soldat' || kind === 'tesla_abomination';
+  return kind === 'panzer_soldat' || kind === 'tesla_abomination' || kind === 'lazarus_warden';
 }
 
 // ============================================================================
@@ -153,7 +187,9 @@ function isBossKind(kind: ZombieKind): kind is BossKind {
 // ============================================================================
 
 const MAX_ACTIVE_ZOMBIES = 24;
+const MAX_ACTIVE_ZOMBIES_SQUAD = 34;
 const MAX_ACTIVE_HELLHOUNDS = 6;
+const MAX_ACTIVE_HELLHOUNDS_SQUAD = 10;
 const BETWEEN_ROUND_DURATION = 5.0;
 const FLAMER_COS_HALF_ANGLE = Math.cos((32 * Math.PI) / 180);
 
@@ -161,6 +197,7 @@ interface SharedGeometries {
   box: THREE.BoxGeometry;
   sphere: THREE.SphereGeometry;
   cyl: THREE.CylinderGeometry;
+  wardenCrown: THREE.TorusGeometry;
 }
 
 interface HumanoidRig {
@@ -217,7 +254,9 @@ type BossSpecialKind =
   | 'panzer_flamethrower'
   | 'panzer_leap'
   | 'tesla_beam'
-  | 'tesla_charge';
+  | 'tesla_charge'
+  | 'warden_pillars'
+  | 'warden_shockwave';
 
 interface BossAIState {
   special: BossSpecialKind;
@@ -232,7 +271,9 @@ interface BossAIState {
   targetPos: THREE.Vector3;
   dir: THREE.Vector3;
   hasHitPlayer: boolean;
+  hitTargetMask: number;
   enragedTriggered: boolean;
+  phase3Triggered: boolean;
 }
 
 interface ZombieExtraState {
@@ -478,6 +519,7 @@ export class ZombieManager {
 
   private readonly rigs = new Map<number, ZombieRig>();
   private readonly extras = new Map<number, ZombieExtraState>();
+  private readonly barrierMapCache = new Map<string, BarrierWindowRuntime>();
 
   // Scratch vectors to minimize GC churn in update/raycast loops
   private readonly tmpVecA = new THREE.Vector3();
@@ -491,7 +533,16 @@ export class ZombieManager {
       box: new THREE.BoxGeometry(1, 1, 1),
       sphere: new THREE.SphereGeometry(0.5, 10, 8),
       cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 8),
+      wardenCrown: new THREE.TorusGeometry(0.48, 0.08, 10, 24),
     };
+  }
+
+  public dispose(): void {
+    this.reset('classic');
+    this.geos.box.dispose();
+    this.geos.sphere.dispose();
+    this.geos.cyl.dispose();
+    this.geos.wardenCrown.dispose();
   }
 
   public setAssets(assets: LoadedAssets): void {
@@ -589,10 +640,93 @@ export class ZombieManager {
     this.nextZombieId = 1;
   }
 
+  private squadModeEnabled = false;
+
+  setSquadMode(enabled: boolean): void {
+    this.squadModeEnabled = enabled;
+  }
+
+  spawnAmbushWave(
+    zone: ZoneId,
+    center: THREE.Vector3,
+    count: number,
+    includeBoss: BossKind | null = null
+  ): void {
+    const baseHp = Math.round(
+      calculateZombieHealth(Math.max(2, this.round), this.difficulty) *
+        (this.squadModeEnabled ? 1.08 : 1.0)
+    );
+    const speedBonus = this.difficulty === 'hardcore' ? 1.1 : 1.0;
+    const cap = this.squadModeEnabled ? MAX_ACTIVE_ZOMBIES_SQUAD : MAX_ACTIVE_ZOMBIES;
+    for (let i = 0; i < count; i++) {
+      if (this.getAliveCount() >= cap) break;
+      const ang = (i / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.5;
+      const dist = 6.5 + Math.random() * 4.0;
+      const snapped = this.navGrid.nearestWalkable(
+        center.x + Math.cos(ang) * dist,
+        center.z + Math.sin(ang) * dist
+      );
+      const kind: ZombieKind = i % 3 === 0 ? 'sprinter' : 'runner';
+      this.createZombieEntity(
+        kind,
+        zone,
+        null,
+        new THREE.Vector3(snapped.x, 0, snapped.z),
+        baseHp,
+        speedBonus,
+        'spawning'
+      );
+    }
+    if (includeBoss) {
+      const snapped = this.navGrid.nearestWalkable(center.x, center.z - 6.0);
+      this.createZombieEntity(
+        includeBoss,
+        zone,
+        null,
+        new THREE.Vector3(snapped.x, 0, snapped.z),
+        baseHp,
+        speedBonus,
+        'chasing'
+      );
+    }
+  }
+
+  fryZombiesInBox(
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    dt: number,
+    doublePoints: boolean
+  ): ZombieDamageResult[] {
+    const kills: ZombieDamageResult[] = [];
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      if (z.countedDead || z.state === 'dying') continue;
+      if (z.position.x >= minX && z.position.x <= maxX && z.position.z >= minZ && z.position.z <= maxZ) {
+        const dmg = z.isBoss ? Math.round(420 * dt) : Math.round(1800 * dt);
+        if (dmg > 0) {
+          const res = this.applyDamageToZombie(z, {
+            rawDamage: dmg,
+            isHeadshot: false,
+            isMelee: false,
+            instaKill: false,
+            doublePoints,
+            makeCrawlers: false,
+            bypassArmorMitigation: true,
+          });
+          if (res.killed) kills.push(res);
+        }
+      }
+    }
+    return kills;
+  }
+
   startRound(round: number, _unlockedZones: Set<ZoneId>, _barriers: BarrierWindowRuntime[]): void {
     this.round = Math.max(1, Math.floor(round));
     this.isHellhoundRound = isHellhoundRoundNumber(this.round);
-    this.zombiesToSpawn = calculateRoundZombieCount(this.round, this.isHellhoundRound);
+    const rawCount = calculateRoundZombieCount(this.round, this.isHellhoundRound);
+    this.zombiesToSpawn = this.squadModeEnabled ? Math.round(rawCount * 1.35) : rawCount;
 
     const bossKind = getBossKindForRound(this.round);
     this.pendingBossKind = bossKind;
@@ -616,14 +750,23 @@ export class ZombieManager {
   spawnBoss(
     kind: BossKind,
     playerPos: THREE.Vector3,
-    unlockedZones: Set<ZoneId>
+    unlockedZones: Set<ZoneId>,
+    forcedSpawn?: { pos: THREE.Vector3; zone: ZoneId }
   ): ZombieEntity {
     if (this.pendingBossKind === kind) {
       this.pendingBossKind = null;
     }
     const baseHp = calculateZombieHealth(Math.max(1, this.round), this.difficulty);
     const speedBonus = this.difficulty === 'hardcore' ? 1.1 : 1.0;
-    const spawn = this.pickBossSpawn(playerPos, unlockedZones);
+    const spawn = forcedSpawn
+      ? (() => {
+          const snapped = this.navGrid.nearestWalkable(forcedSpawn.pos.x, forcedSpawn.pos.z);
+          return {
+            pos: new THREE.Vector3(snapped.x, 0, snapped.z),
+            zone: forcedSpawn.zone,
+          };
+        })()
+      : this.pickBossSpawn(playerPos, unlockedZones);
     const boss = this.createZombieEntity(
       kind,
       spawn.zone,
@@ -646,8 +789,20 @@ export class ZombieManager {
       }
       const extra = this.extras.get(z.id);
       return {
-        name: z.bossName ?? (z.kind === 'panzer_soldat' ? 'KRIEG-09' : 'SUBJECT ZERO'),
-        subtitle: z.bossSubtitle ?? (z.kind === 'panzer_soldat' ? 'PANZER SOLDAT' : 'TESLA ABOMINATION'),
+        name:
+          z.bossName ??
+          (z.kind === 'lazarus_warden'
+            ? 'THE LAZARUS WARDEN'
+            : z.kind === 'panzer_soldat'
+              ? 'KRIEG-09'
+              : 'SUBJECT ZERO'),
+        subtitle:
+          z.bossSubtitle ??
+          (z.kind === 'lazarus_warden'
+            ? 'OVERDRIVE BIO-TITAN (RAID BOSS)'
+            : z.kind === 'panzer_soldat'
+              ? 'PANZER SOLDAT'
+              : 'TESLA ABOMINATION'),
         kind: z.kind,
         hp: Math.max(0, Math.round(z.hp)),
         maxHp: z.maxHp,
@@ -673,6 +828,7 @@ export class ZombieManager {
   ): ZombieUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
     const playerHits: Array<{ damage: number; from: THREE.Vector3; knockback?: number }> = [];
+    const squadHits: Array<{ targetIndex: number; damage: number; from: THREE.Vector3; knockback?: number }> = [];
     const barrierTornPositions: THREE.Vector3[] = [];
     const hellhoundSpawnPositions: THREE.Vector3[] = [];
     const bossEvents: BossEvent[] = [];
@@ -714,7 +870,13 @@ export class ZombieManager {
 
     // 1b. Spawn new zombies if round is active and below active cap
     if (this.roundActive && this.zombiesToSpawn > 0) {
-      const cap = this.isHellhoundRound ? MAX_ACTIVE_HELLHOUNDS : MAX_ACTIVE_ZOMBIES;
+      const cap = this.isHellhoundRound
+        ? this.squadModeEnabled
+          ? MAX_ACTIVE_HELLHOUNDS_SQUAD
+          : MAX_ACTIVE_HELLHOUNDS
+        : this.squadModeEnabled
+          ? MAX_ACTIVE_ZOMBIES_SQUAD
+          : MAX_ACTIVE_ZOMBIES;
       const aliveCount = this.getAliveCount();
       if (aliveCount < cap) {
         this.spawnTimer -= safeDt;
@@ -732,8 +894,9 @@ export class ZombieManager {
       }
     }
 
-    // Build quick lookup map for barriers by ID
-    const barrierMap = new Map<string, BarrierWindowRuntime>();
+    // Reuse cached lookup map for barriers by ID (zero per-frame Map allocation)
+    const barrierMap = this.barrierMapCache;
+    barrierMap.clear();
     for (let i = 0; i < barriers.length; i++) {
       barrierMap.set(barriers[i].def.id, barriers[i]);
     }
@@ -854,6 +1017,66 @@ export class ZombieManager {
               kind: 'panzer_soldat',
             });
           }
+        } else if (z.kind === 'lazarus_warden') {
+          // 3-Phase Finale Raid Boss transitions (one-shot guarded per phase!)
+          const curPhase = z.bossPhase ?? 1;
+          if (curPhase === 1 && z.hp < z.maxHp * 0.66) {
+            z.bossPhase = 2;
+            z.armorHp = Math.round((z.maxArmorHp ?? 2000) * 0.65);
+            z.weakpointBroken = false;
+            bossEvents.push({
+              type: 'phase_enrage',
+              pos: z.position.clone(),
+              kind: 'lazarus_warden',
+            });
+            this.spawnEnrageCrawlers(z);
+          } else if (!b.phase3Triggered && curPhase <= 2 && z.hp < z.maxHp * 0.33) {
+            z.bossPhase = 3;
+            b.enragedTriggered = true;
+            b.phase3Triggered = true;
+            b.cooldown1 *= 0.72;
+            b.cooldown2 *= 0.72;
+            bossEvents.push({
+              type: 'phase_enrage',
+              pos: z.position.clone(),
+              kind: 'lazarus_warden',
+            });
+            this.spawnEnrageCrawlers(z);
+          }
+        }
+      }
+
+      // Pick nearest valid squad target (supports Aether Shroud cloak & Frenzied Guard taunt!)
+      let targetPos = playerPos;
+      let targetDowned = playerDowned;
+      let targetEyeY = options?.playerEyeY;
+      let targetIndex = 0;
+      const sqTargets = options?.squadTargets;
+      if (sqTargets && sqTargets.length > 0) {
+        let bestScore = Infinity;
+        let chosen = sqTargets[0];
+        for (let ti = 0; ti < sqTargets.length; ti++) {
+          const st = sqTargets[ti];
+          if (st.isDowned || st.isCloaked) continue;
+          const d = Math.hypot(st.pos.x - z.position.x, st.pos.z - z.position.z);
+          const score = d / Math.max(0.25, st.aggroPriority);
+          if (score < bestScore) {
+            bestScore = score;
+            chosen = st;
+          }
+        }
+        targetPos = chosen.pos;
+        targetDowned = chosen.isDowned || chosen.isCloaked;
+        targetEyeY = chosen.eyeY;
+        targetIndex = chosen.index;
+      }
+
+      let dtForMove = safeDt;
+      if (options?.slowField && !z.isBoss) {
+        const sdx = z.position.x - options.slowField.x;
+        const sdz = z.position.z - options.slowField.z;
+        if (sdx * sdx + sdz * sdz <= options.slowField.radius * options.slowField.radius) {
+          dtForMove = safeDt * options.slowField.factor;
         }
       }
 
@@ -1002,20 +1225,29 @@ export class ZombieManager {
           this.updateChasingZombie(
             z,
             extra,
-            safeDt,
-            playerPos,
-            playerDowned,
+            dtForMove,
+            targetPos,
+            targetDowned,
             colliders,
             audio,
             monkeyBombPos,
             bossEvents,
-            options?.playerEyeY
+            targetEyeY
           );
           break;
         }
 
         case 'attacking': {
-          this.updateAttackingZombie(z, extra, safeDt, playerPos, playerDowned, colliders, playerHits);
+          const preLen = playerHits.length;
+          this.updateAttackingZombie(z, extra, safeDt, targetPos, targetDowned, colliders, playerHits);
+          if (playerHits.length > preLen) {
+            for (let hi = preLen; hi < playerHits.length; hi++) {
+              squadHits.push({ targetIndex, ...playerHits[hi] });
+            }
+            if (targetIndex !== 0) {
+              playerHits.length = preLen;
+            }
+          }
           break;
         }
 
@@ -1024,13 +1256,15 @@ export class ZombieManager {
             z,
             extra,
             safeDt,
-            playerPos,
-            playerDowned,
+            targetPos,
+            targetDowned,
             colliders,
             audio,
             playerHits,
+            squadHits,
             bossEvents,
-            options?.playerEyeY
+            targetEyeY,
+            sqTargets
           );
           break;
         }
@@ -1089,6 +1323,7 @@ export class ZombieManager {
 
     return {
       playerHits,
+      squadHits,
       barrierTornPositions,
       roundCompleted,
       nextRoundReady,
@@ -1605,6 +1840,17 @@ export class ZombieManager {
       if (z.state === 'dying' || z.countedDead) {
         continue;
       }
+      if (z.isBoss) {
+        // Bosses resist Nuke instant-death: suffer capped non-lethal chunk damage + brief stagger
+        const chunk = Math.min(Math.max(0, z.hp - 1), Math.round(z.maxHp * 0.12));
+        if (chunk > 0) {
+          z.hp -= chunk;
+          z.hitFlashTimer = 0.2;
+        }
+        z.stunTimer = Math.max(z.stunTimer, 1.2);
+        positions.push(z.position.clone());
+        continue;
+      }
       positions.push(z.position.clone());
       this.killZombie(z, undefined, 0);
       count++;
@@ -1950,8 +2196,9 @@ export class ZombieManager {
         break;
       case 'panzer_soldat': {
         const r = Math.max(0, this.round);
-        const classicHp = Math.min(18000, Math.round(2800 + r * 480));
-        maxHp = isHardcore ? Math.round(classicHp * 1.2) : classicHp;
+        const classicHp = Math.min(18000, Math.round(1600 + r * 320));
+        const sqMult = this.squadModeEnabled ? 1.25 : 1.0;
+        maxHp = Math.round((isHardcore ? classicHp * 1.2 : classicHp) * sqMult);
         armorHp = Math.round(maxHp * 0.25);
         maxArmorHp = armorHp;
         speed = 2.45 * speedBonus;
@@ -1970,8 +2217,9 @@ export class ZombieManager {
       }
       case 'tesla_abomination': {
         const r = Math.max(0, this.round);
-        const classicHp = Math.min(22000, Math.round(3400 + r * 540));
-        maxHp = isHardcore ? Math.round(classicHp * 1.2) : classicHp;
+        const classicHp = Math.min(20000, Math.round(1800 + r * 360));
+        const sqMult = this.squadModeEnabled ? 1.25 : 1.0;
+        maxHp = Math.round((isHardcore ? classicHp * 1.2 : classicHp) * sqMult);
         armorHp = Math.round(maxHp * 0.20);
         maxArmorHp = armorHp;
         speed = 2.65 * speedBonus;
@@ -1984,6 +2232,27 @@ export class ZombieManager {
         isBoss = true;
         bossName = 'SUBJECT ZERO';
         bossSubtitle = 'TESLA ABOMINATION';
+        bossPhase = 1;
+        weakpointBroken = false;
+        break;
+      }
+      case 'lazarus_warden': {
+        const r = Math.max(1, this.round);
+        const sqMult = this.squadModeEnabled ? 1.35 : 1.0;
+        const classicHp = Math.min(28000, Math.round((6800 + r * 480) * sqMult));
+        maxHp = isHardcore ? Math.round(classicHp * 1.2) : classicHp;
+        armorHp = Math.round(maxHp * 0.28);
+        maxArmorHp = armorHp;
+        speed = 2.85 * speedBonus;
+        attackDamage = isHardcore ? 78 : 65;
+        attackRange = 2.55;
+        attackCooldown = 1.15;
+        attackWindup = 0.38;
+        bodyRadius = 0.88;
+        bodyHeight = 3.15;
+        isBoss = true;
+        bossName = 'THE LAZARUS WARDEN';
+        bossSubtitle = 'OVERDRIVE BIO-TITAN (RAID BOSS)';
         bossPhase = 1;
         weakpointBroken = false;
         break;
@@ -2081,7 +2350,9 @@ export class ZombieManager {
               targetPos: spawnPos.clone(),
               dir: new THREE.Vector3(0, 0, 1),
               hasHitPlayer: false,
+              hitTargetMask: 0,
               enragedTriggered: false,
+              phase3Triggered: false,
             },
           }
         : {}),
@@ -2327,6 +2598,7 @@ export class ZombieManager {
         boss.tickTimer = 0;
         boss.telegraphLabel = 'FLAMETHROWER';
         boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
         audio.playBossCue?.('flamethrower');
         return true;
       }
@@ -2351,6 +2623,7 @@ export class ZombieManager {
         boss.startPos.copy(z.position);
         boss.targetPos.set(snapped.x, 0, snapped.z);
         boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
         bossEvents.push({
           type: 'leap_telegraph',
           pos: boss.targetPos.clone(),
@@ -2374,6 +2647,7 @@ export class ZombieManager {
         boss.tickTimer = 0;
         boss.telegraphLabel = 'ARC BEAM';
         boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
         const aimY = playerEyeY !== undefined ? Math.max(0.65, playerEyeY - 0.2) : playerPos.y + 1.3;
         boss.startPos.set(z.position.x, z.position.y + 1.45, z.position.z);
         boss.targetPos.set(playerPos.x, aimY, playerPos.z);
@@ -2397,6 +2671,50 @@ export class ZombieManager {
         boss.tickTimer = 0;
         boss.telegraphLabel = 'BULL CHARGE';
         boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
+        audio.playBossCue?.('charge');
+        return true;
+      }
+    }
+
+    if (z.kind === 'lazarus_warden') {
+      if (boss.cooldown1 <= 0 && distToPlayer <= 24.0) {
+        z.state = 'boss_special';
+        boss.special = 'warden_pillars';
+        boss.phase = 'telegraph';
+        boss.timer = 0;
+        boss.duration = 1.15;
+        boss.tickTimer = 0;
+        boss.telegraphLabel = 'PLASMA PILLAR — EVADE RING';
+        boss.targetPos.set(playerPos.x, 0, playerPos.z);
+        boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
+        bossEvents.push({
+          type: 'warden_pillar_telegraph',
+          pos: boss.targetPos.clone(),
+          radius: 3.4,
+          duration: 1.15,
+        });
+        audio.playBossCue?.('beam');
+        return true;
+      }
+      if (boss.cooldown2 <= 0 && (z.bossPhase ?? 1) >= 2 && distToPlayer <= 16.0) {
+        z.state = 'boss_special';
+        boss.special = 'warden_shockwave';
+        boss.phase = 'telegraph';
+        boss.timer = 0;
+        boss.duration = 0.85;
+        boss.tickTimer = 0;
+        boss.telegraphLabel = 'SHOCKWAVE RING — JUMP!';
+        boss.startPos.copy(z.position);
+        boss.hasHitPlayer = false;
+        boss.hitTargetMask = 0;
+        bossEvents.push({
+          type: 'warden_shockwave_telegraph',
+          pos: z.position.clone(),
+          maxRadius: 15.0,
+          duration: 0.85,
+        });
         audio.playBossCue?.('charge');
         return true;
       }
@@ -2414,8 +2732,10 @@ export class ZombieManager {
     colliders: AABB[],
     audio: IAudioEngine,
     playerHits: Array<{ damage: number; from: THREE.Vector3; knockback?: number }>,
+    squadHits: Array<{ targetIndex: number; damage: number; from: THREE.Vector3; knockback?: number }>,
     bossEvents: BossEvent[],
-    playerEyeY?: number
+    playerEyeY?: number,
+    sqTargets?: SquadZombieTarget[]
   ): void {
     const boss = extra.boss;
     if (!boss || boss.special === 'none') {
@@ -2423,14 +2743,36 @@ export class ZombieManager {
       return;
     }
 
+    const pushHit = (
+      targetIdx: number,
+      damage: number,
+      from: THREE.Vector3,
+      knockback?: number
+    ): void => {
+      if (sqTargets && sqTargets.length > 0) {
+        squadHits.push({ targetIndex: targetIdx, damage, from, knockback });
+        if (targetIdx === 0) {
+          playerHits.push({ damage, from, knockback });
+        }
+      } else {
+        playerHits.push({ damage, from, knockback });
+      }
+    };
+
     const cdMult =
-      z.kind === 'tesla_abomination'
-        ? z.bossPhase === 2
-          ? 0.8
-          : 1.0
-        : z.bossPhase === 2
-          ? 0.85
-          : 1.0;
+      z.kind === 'lazarus_warden'
+        ? (z.bossPhase ?? 1) >= 3
+          ? 0.7
+          : z.bossPhase === 2
+            ? 0.85
+            : 1.0
+        : z.kind === 'tesla_abomination'
+          ? z.bossPhase === 2
+            ? 0.8
+            : 1.0
+          : z.bossPhase === 2
+            ? 0.85
+            : 1.0;
 
     // Stun interrupts ground-based specials cleanly (but never freezes Panzer mid-air)
     if (z.stunTimer > 0 && !(boss.special === 'panzer_leap' && boss.phase === 'active')) {
@@ -2444,6 +2786,87 @@ export class ZombieManager {
     boss.timer += dt;
 
     switch (boss.special) {
+      case 'warden_pillars': {
+        this.faceTarget(z, boss.targetPos.x, boss.targetPos.z, dt * 6);
+        if (boss.phase === 'telegraph') {
+          if (boss.timer >= boss.duration) {
+            boss.phase = 'active';
+            boss.timer = 0;
+            boss.duration = 0.35;
+            bossEvents.push({
+              type: 'warden_pillar_strike',
+              pos: boss.targetPos.clone(),
+              radius: 3.4,
+            });
+            if (sqTargets && sqTargets.length > 0) {
+              for (let ti = 0; ti < sqTargets.length; ti++) {
+                const st = sqTargets[ti];
+                if (st.isDowned) continue;
+                const pd = Math.hypot(st.pos.x - boss.targetPos.x, st.pos.z - boss.targetPos.z);
+                if (pd <= 3.4) {
+                  pushHit(st.index, 52, boss.targetPos.clone(), 6.5);
+                }
+              }
+            } else if (!playerDowned) {
+              const pd = Math.hypot(playerPos.x - boss.targetPos.x, playerPos.z - boss.targetPos.z);
+              if (pd <= 3.4) {
+                pushHit(0, 52, boss.targetPos.clone(), 6.5);
+              }
+            }
+          }
+          return;
+        }
+        if (boss.timer >= boss.duration) {
+          boss.special = 'none';
+          boss.telegraphLabel = null;
+          boss.cooldown1 = 6.0 * cdMult;
+          z.state = 'chasing';
+        }
+        return;
+      }
+
+      case 'warden_shockwave': {
+        if (boss.phase === 'telegraph') {
+          if (boss.timer >= boss.duration) {
+            boss.phase = 'active';
+            boss.timer = 0;
+            boss.duration = 0.9;
+            bossEvents.push({
+              type: 'warden_shockwave',
+              pos: z.position.clone(),
+              maxRadius: 15.0,
+            });
+          }
+          return;
+        }
+        const ringR = (boss.timer / Math.max(0.05, boss.duration)) * 15.0;
+        if (sqTargets && sqTargets.length > 0) {
+          for (let ti = 0; ti < sqTargets.length; ti++) {
+            const st = sqTargets[ti];
+            const bit = 1 << st.index;
+            if (st.isDowned || (boss.hitTargetMask & bit) !== 0) continue;
+            const pd = Math.hypot(st.pos.x - z.position.x, st.pos.z - z.position.z);
+            if (Math.abs(pd - ringR) <= 1.25 && st.pos.y < 0.45) {
+              boss.hitTargetMask |= bit;
+              pushHit(st.index, 44, z.position.clone(), 9.0);
+            }
+          }
+        } else if (!boss.hasHitPlayer && !playerDowned) {
+          const pd = Math.hypot(playerPos.x - z.position.x, playerPos.z - z.position.z);
+          if (Math.abs(pd - ringR) <= 1.25 && playerPos.y < 0.45) {
+            boss.hasHitPlayer = true;
+            pushHit(0, 44, z.position.clone(), 9.0);
+          }
+        }
+        if (boss.timer >= boss.duration) {
+          boss.special = 'none';
+          boss.telegraphLabel = null;
+          boss.cooldown2 = 9.0 * cdMult;
+          z.state = 'chasing';
+        }
+        return;
+      }
+
       case 'panzer_flamethrower': {
         if (boss.phase === 'telegraph') {
           this.faceTarget(z, playerPos.x, playerPos.z, dt * 6);
@@ -2476,27 +2899,36 @@ export class ZombieManager {
             range: 6.8,
           });
 
-          if (!playerDowned) {
-            const dx = playerPos.x - z.position.x;
-            const dz = playerPos.z - z.position.z;
+          const testFlame = (tPos: THREE.Vector3, tIdx: number): void => {
+            const dx = tPos.x - z.position.x;
+            const dz = tPos.z - z.position.z;
             const dist = Math.hypot(dx, dz);
-            if (dist <= 6.8 && Math.abs(playerPos.y - z.position.y) < 2.2) {
+            if (dist <= 6.8 && Math.abs(tPos.y - z.position.y) < 2.2) {
               const inCone = dist < 1.15 || (dx * fx + dz * fz) / dist >= FLAMER_COS_HALF_ANGLE;
               if (inCone) {
                 const blocked = this.isLineOccludedByColliders(
                   muzzle.x,
                   muzzle.y,
                   muzzle.z,
-                  playerPos.x,
-                  playerPos.y + 1.05,
-                  playerPos.z,
+                  tPos.x,
+                  tPos.y + 1.05,
+                  tPos.z,
                   colliders
                 );
                 if (!blocked) {
-                  playerHits.push({ damage: 14, from: z.position.clone() });
+                  pushHit(tIdx, 14, z.position.clone());
                 }
               }
             }
+          };
+
+          if (sqTargets && sqTargets.length > 0) {
+            for (let ti = 0; ti < sqTargets.length; ti++) {
+              const st = sqTargets[ti];
+              if (!st.isDowned) testFlame(st.pos, st.index);
+            }
+          } else if (!playerDowned) {
+            testFlame(playerPos, 0);
           }
         }
 
@@ -2539,14 +2971,19 @@ export class ZombieManager {
             radius: 3.6,
           });
 
-          if (!playerDowned) {
+          if (sqTargets && sqTargets.length > 0) {
+            for (let ti = 0; ti < sqTargets.length; ti++) {
+              const st = sqTargets[ti];
+              if (st.isDowned) continue;
+              const landDist = Math.hypot(st.pos.x - z.position.x, st.pos.z - z.position.z);
+              if (landDist <= 3.6 && Math.abs(st.pos.y - z.position.y) < 2.5) {
+                pushHit(st.index, 45, z.position.clone(), 9.5);
+              }
+            }
+          } else if (!playerDowned) {
             const landDist = Math.hypot(playerPos.x - z.position.x, playerPos.z - z.position.z);
             if (landDist <= 3.6 && Math.abs(playerPos.y - z.position.y) < 2.5) {
-              playerHits.push({
-                damage: 45,
-                from: z.position.clone(),
-                knockback: 9.5,
-              });
+              pushHit(0, 45, z.position.clone(), 9.5);
             }
           }
 
@@ -2625,34 +3062,42 @@ export class ZombieManager {
 
           bossEvents.push({ type: 'beam_fire', from, to });
 
-          if (!playerDowned) {
-            const relX = playerPos.x - from.x;
-            const relZ = playerPos.z - from.z;
+          const testBeam = (tPos: THREE.Vector3, tEyeY: number | undefined, tIdx: number): void => {
+            const relX = tPos.x - from.x;
+            const relZ = tPos.z - from.z;
             const proj = relX * boss.dir.x + relZ * boss.dir.z;
-            if (proj >= -0.3 && proj <= beamLen + 0.45 && Math.abs(playerPos.y - z.position.y) < 2.2) {
+            if (proj >= -0.3 && proj <= beamLen + 0.45 && Math.abs(tPos.y - z.position.y) < 2.2) {
               const clampedProj = Math.max(0, Math.min(beamLen, proj));
               const closestX = from.x + boss.dir.x * clampedProj;
               const closestZ = from.z + boss.dir.z * clampedProj;
-              const perpDist = Math.hypot(playerPos.x - closestX, playerPos.z - closestZ);
+              const perpDist = Math.hypot(tPos.x - closestX, tPos.z - closestZ);
               if (perpDist <= 0.95) {
-                // Crouching behind a 1.0m sandbag or hiding behind walls/pillars occludes the beam!
-                const isCrouching = playerEyeY !== undefined && playerEyeY <= 1.25;
+                const isCrouching = tEyeY !== undefined && tEyeY <= 1.25;
                 const rayStartY = isCrouching ? z.position.y + 0.78 : z.position.y + 1.38;
-                const rayEndY = isCrouching ? playerPos.y + 0.62 : playerPos.y + 1.30;
+                const rayEndY = isCrouching ? tPos.y + 0.62 : tPos.y + 1.3;
                 const occluded = this.isLineOccludedByColliders(
                   z.position.x,
                   rayStartY,
                   z.position.z,
-                  playerPos.x,
+                  tPos.x,
                   rayEndY,
-                  playerPos.z,
+                  tPos.z,
                   colliders
                 );
                 if (!occluded) {
-                  playerHits.push({ damage: 20, from: z.position.clone() });
+                  pushHit(tIdx, 20, z.position.clone());
                 }
               }
             }
+          };
+
+          if (sqTargets && sqTargets.length > 0) {
+            for (let ti = 0; ti < sqTargets.length; ti++) {
+              const st = sqTargets[ti];
+              if (!st.isDowned) testBeam(st.pos, st.eyeY, st.index);
+            }
+          } else if (!playerDowned) {
+            testBeam(playerPos, playerEyeY, 0);
           }
         }
 
@@ -2719,16 +3164,23 @@ export class ZombieManager {
           return;
         }
 
-        // Player collision -> 55 dmg + heavy knockback
-        if (!boss.hasHitPlayer && !playerDowned) {
+        // Player/Squad collision -> 55 dmg + heavy knockback
+        if (sqTargets && sqTargets.length > 0) {
+          for (let ti = 0; ti < sqTargets.length; ti++) {
+            const st = sqTargets[ti];
+            const bit = 1 << st.index;
+            if (st.isDowned || (boss.hitTargetMask & bit) !== 0) continue;
+            const dPlayer = Math.hypot(st.pos.x - z.position.x, st.pos.z - z.position.z);
+            if (dPlayer <= z.bodyRadius + 0.65 && Math.abs(st.pos.y - z.position.y) < 2.2) {
+              boss.hitTargetMask |= bit;
+              pushHit(st.index, 55, z.position.clone(), 14.0);
+            }
+          }
+        } else if (!boss.hasHitPlayer && !playerDowned) {
           const dPlayer = Math.hypot(playerPos.x - z.position.x, playerPos.z - z.position.z);
           if (dPlayer <= z.bodyRadius + 0.65 && Math.abs(playerPos.y - z.position.y) < 2.2) {
             boss.hasHitPlayer = true;
-            playerHits.push({
-              damage: 55,
-              from: z.position.clone(),
-              knockback: 14.0,
-            });
+            pushHit(0, 55, z.position.clone(), 14.0);
           }
         }
 
@@ -3118,8 +3570,10 @@ export class ZombieManager {
         0.68,
         maxDist
       );
-    } else if (z.kind === 'tesla_abomination') {
-      // Weakpoints: Head Element-115 Crystal Cluster AND Dorsal Back Crystals
+    } else if (z.kind === 'tesla_abomination' || z.kind === 'lazarus_warden') {
+      // Weakpoints: Head Element-115 Crystal Cluster / Warden Reactor Crown
+      const wOff = z.kind === 'lazarus_warden' ? 2.75 : 2.34;
+      const wRad = z.kind === 'lazarus_warden' ? 0.56 : 0.46;
       const tHeadCrystal = intersectRaySphere(
         ox,
         oy,
@@ -3128,9 +3582,9 @@ export class ZombieManager {
         dy,
         dz,
         px + fx * 0.20,
-        py + 2.34,
+        py + wOff,
         pz + fz * 0.20,
-        0.46,
+        wRad,
         maxDist
       );
       const tDorsalCrystal = intersectRaySphere(
@@ -3141,9 +3595,9 @@ export class ZombieManager {
         dy,
         dz,
         px - fx * 0.22,
-        py + 2.25,
+        py + (wOff - 0.12),
         pz - fz * 0.22,
-        0.44,
+        wRad - 0.02,
         maxDist
       );
       if (tHeadCrystal >= 0 && tDorsalCrystal >= 0) {
@@ -3240,7 +3694,7 @@ export class ZombieManager {
       let critMult: number;
       if (z.kind === 'panzer_soldat') {
         critMult = z.weakpointBroken ? 3.0 : 2.4;
-      } else if (z.kind === 'tesla_abomination') {
+      } else if (z.kind === 'tesla_abomination' || z.kind === 'lazarus_warden') {
         critMult = z.stunTimer > 0 || z.weakpointBroken ? 3.0 : 2.5;
       } else {
         critMult = opts.headshotMult ?? 1.0;
@@ -3295,7 +3749,7 @@ export class ZombieManager {
           this.triggerBossArmorBreak(z);
         }
       }
-    } else if (z.kind === 'tesla_abomination') {
+    } else if (z.kind === 'tesla_abomination' || z.kind === 'lazarus_warden') {
       if (z.armorHp > 0) {
         if (!opts.isHeadshot && !opts.bypassArmorMitigation) {
           effectiveDamage *= 0.65;
@@ -3336,8 +3790,8 @@ export class ZombieManager {
     z.hp -= damageDealt;
     z.hitFlashTimer = 0.12;
 
-    // Immediate Phase 2 flag update when boss drops below 50% HP
-    if (z.hp > 0 && z.isBoss && z.bossPhase !== 2 && z.hp < z.maxHp * 0.5) {
+    // Immediate Phase 2 flag update when 2-phase bosses drop below 50% HP (never revert Warden Phase 3!)
+    if (z.hp > 0 && z.isBoss && z.kind !== 'lazarus_warden' && (z.bossPhase ?? 1) < 2 && z.hp < z.maxHp * 0.5) {
       z.bossPhase = 2;
     }
 
@@ -3608,6 +4062,23 @@ export class ZombieManager {
 
     if (kind === 'panzer_soldat') {
       return this.buildProceduralPanzerMesh();
+    }
+    if (kind === 'lazarus_warden') {
+      const built = this.buildProceduralTeslaMesh();
+      built.baseScale *= 1.32;
+      const crownMat = new THREE.MeshStandardMaterial({
+        color: 0xff2244,
+        emissive: 0xff1144,
+        emissiveIntensity: 3.4,
+        roughness: 0.2,
+        metalness: 0.6,
+      });
+      const crownRing = new THREE.Mesh(this.geos.wardenCrown, crownMat);
+      crownRing.position.set(0, 2.55, 0);
+      crownRing.rotation.x = Math.PI / 2;
+      built.mesh.add(crownRing);
+      built.rig.disposableMaterials.push(crownMat);
+      return built;
     }
     return this.buildProceduralTeslaMesh();
   }

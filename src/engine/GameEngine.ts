@@ -1,15 +1,18 @@
 import * as THREE from 'three';
 import type {
+  AABB,
   AmmoModId,
   AnnouncementEvent,
   DifficultyMode,
   DoorRuntime,
+  GameMode,
   GamePhase,
   GameSettings,
   GameStats,
   HUDState,
   PerkId,
   PowerUpType,
+  SquadMemberHUDState,
   WeaponId,
   ZoneId,
   ZombieDamageResult,
@@ -48,6 +51,7 @@ import {
 import { VFXManager } from './VFXManager';
 import { PowerUpManager } from './PowerUpManager';
 import { InteractablesManager } from './Interactables';
+import { SquadManager } from './SquadManager';
 import { PERKS, PERK_LIST } from '../config/perks';
 import { AudioEngine } from '../audio/AudioEngine';
 import { HUDManager } from '../ui/HUDManager';
@@ -56,6 +60,7 @@ import {
   decodeOutputsToControl,
   detectActiveTactics,
   extractSensors,
+  getWeaponPower,
 } from '../ai/Sensors';
 import { TRAINED_BRAINS } from '../ai/trainedBrains';
 import { evaluateBrain } from '../ai/HeadlessSim';
@@ -66,6 +71,7 @@ import {
   type AIControlOutput,
   type DiscoveredTacticId,
   type NeuralNetJSON,
+  type SensorActivePrompt,
   type SensorWorldSnapshot,
   type TrainedBrainBundle,
 } from '../ai/types';
@@ -117,6 +123,15 @@ export interface ZombiesDebugAPI {
   };
   deploy(difficulty?: DifficultyMode): void;
   deployAI(brainId?: string, difficulty?: DifficultyMode): void;
+  deploySquadAI(brainId?: string, difficulty?: DifficultyMode): void;
+  deployCoop3AI(brainId?: string, difficulty?: DifficultyMode): void;
+  setSquadCam(camIndex: number): void;
+  getSquadState(): {
+    gameMode: GameMode;
+    cameraIndex: number;
+    squad: SquadMemberHUDState[];
+    mission: ReturnType<SquadManager['getMissionHUDState']>;
+  };
   setBrain(brainId: string): void;
   setAIPilot(enabled: boolean): void;
   setSimSpeed(speed: number): void;
@@ -197,8 +212,15 @@ export class GameEngine {
   private loadedAssets: LoadedAssets | null = null;
   private disposed = false;
   private isSoftwareGl = false;
-  private lastUpdateMs = 0;
-  private lastRenderMs = 0;
+  private activeCollidersCache: AABB[] | null = null;
+  private readonly fogColorScratch = new THREE.Color();
+  private readonly tacCamTargetScratch = new THREE.Vector3();
+  private readonly centroidScratch = new THREE.Vector3();
+
+  // Co-Op Human Alpha downed/bleedout tracking
+  private humanUsingQuickRevive = false;
+  private humanBleedoutTimer = 30.0;
+  private humanIsBledOut = false;
 
   // v2.0 Combat & Boss runtime timers
   private ammoModCooldown = 0;
@@ -206,7 +228,9 @@ export class GameEngine {
   private monkeyJingleTimer = 0;
   private bossFlameSfxTimer = 0;
 
-  // Project Lazarus — Neural Network AI Pilot & Online Evolution
+  // Project Lazarus — Neural Network AI Pilot & 4-AI Co-Op Squad
+  private squadManager: SquadManager;
+  private gameMode: GameMode = 'solo';
   private aiBundle: TrainedBrainBundle;
   private activeBrainMeta: NeuralNetJSON;
   private neuralNet: NeuralNet;
@@ -307,12 +331,18 @@ export class GameEngine {
       this.aiBundle.milestones.find((m) => m.id === 'champion') ??
       this.aiBundle.milestones[this.aiBundle.milestones.length - 1];
     this.neuralNet = NeuralNet.fromJSON(this.activeBrainMeta);
+    this.squadManager = new SquadManager(this.scene, this.neuralNet);
 
     this.hud = new HUDManager(hudRoot, {
-      onDeploy: (difficulty) => this.startMatch(difficulty, false),
-      onDeployAI: (difficulty) => this.startMatch(difficulty, true),
+      onDeploy: (difficulty) => this.startMatch(difficulty, false, 'solo'),
+      onDeployAI: (difficulty) => this.startMatch(difficulty, true, 'solo_ai'),
+      onDeploySquadAI: (difficulty) => this.startMatch(difficulty, true, 'squad_ai'),
+      onDeployCoop3AI: (difficulty) => this.startMatch(difficulty, false, 'coop_3ai'),
       onResume: () => this.resumeGame(),
-      onRestart: () => this.startMatch(this.settings.difficulty, this.aiPilotEnabled),
+      onRestart: () => {
+        const withAI = this.gameMode === 'solo_ai' || this.gameMode === 'squad_ai';
+        this.startMatch(this.settings.difficulty, withAI, this.gameMode);
+      },
       onReturnTitle: () => this.returnToTitle(),
       onSettingsChange: (partial) => this.updateSettings(partial),
     });
@@ -327,6 +357,12 @@ export class GameEngine {
       onToggleAutoEvolve: () => {
         this.isAutoEvolving = !this.isAutoEvolving;
         this.autoEvolveTimer = 0;
+      },
+      onSelectSquadCam: (camIndex) => {
+        if (this.gameMode === 'squad_ai') {
+          this.squadManager.activeCameraIndex = Math.max(0, Math.min(4, camIndex));
+          this.pushHUDState();
+        }
       },
     });
     this.neuralOverlay.setVisible(false);
@@ -366,7 +402,7 @@ export class GameEngine {
         Object.values(assets.textures.perks).forEach(flatten);
       }
       this.loadedAssets = assets;
-      applyLoadedAssets(this.builtMap, assets);
+      applyLoadedAssets(this.builtMap, assets, this.isSoftwareGl ? 1 : 4);
       this.weaponSystem.setAssets(assets);
       this.zombieManager.setAssets(assets);
       this.interactables.setAssets(assets);
@@ -388,16 +424,15 @@ export class GameEngine {
         this.fpsFrames = 0;
       }
 
-      const u0 = performance.now();
-      const substeps = this.phase === 'playing' && this.aiPilotEnabled ? this.aiSimSpeed : 1;
+      const substeps =
+        this.phase === 'playing' && (this.aiPilotEnabled || this.gameMode === 'squad_ai')
+          ? this.aiSimSpeed
+          : 1;
       for (let s = 0; s < substeps; s++) {
         this.update(dt);
         if (this.phase !== 'playing') break;
       }
-      this.lastUpdateMs = performance.now() - u0;
-      const r0 = performance.now();
       this.render();
-      this.lastRenderMs = performance.now() - r0;
       this.animFrameId = requestAnimationFrame(tick);
     };
     this.animFrameId = requestAnimationFrame(tick);
@@ -415,7 +450,11 @@ export class GameEngine {
     this.playerController.dispose();
     this.neuralOverlay.dispose();
     this.hud.dispose();
-    this.audio.setAmbientEnabled(false);
+    this.zombieManager.dispose();
+    this.powerUpManager.dispose();
+    this.squadManager.dispose();
+    this.vfx.clear();
+    this.audio.dispose();
     this.renderer.dispose();
   }
 
@@ -438,10 +477,19 @@ export class GameEngine {
     };
   }
 
-  private startMatch(difficulty: DifficultyMode, withAI = false): void {
+  private startMatch(
+    difficulty: DifficultyMode,
+    withAI = false,
+    mode: GameMode = withAI ? 'solo_ai' : 'solo'
+  ): void {
     this.audio.unlock();
+    this.gameMode = mode;
+    const isSquad = mode === 'squad_ai' || mode === 'coop_3ai';
+    const isFullSquadAI = mode === 'squad_ai';
+    const isCoopHuman = mode === 'coop_3ai';
     this.settings.difficulty = difficulty;
     this.playerController.setSettings(this.settings);
+    this.zombieManager.setSquadMode(isSquad);
 
     // Reset map state (doors closed, barriers fully boarded, power off)
     this.powerOn = false;
@@ -457,10 +505,15 @@ export class GameEngine {
     }
     this.builtMap.powerSwitch.lever.rotation.x = -0.6;
 
-    this.navGrid.rebuildBlocked(getActiveColliders(this.builtMap));
+    this.activeCollidersCache = null;
+    this.navGrid.rebuildBlocked(this.getCachedActiveColliders());
     this.unlockedZones = this.navGrid.getReachableZones(this.builtMap.doors);
 
     this.playerController.reset(MAP_DATA.playerSpawn, MAP_DATA.playerSpawnYaw, difficulty);
+    this.playerController.speedMultiplier = 1.0;
+    this.humanUsingQuickRevive = false;
+    this.humanBleedoutTimer = 30.0;
+    this.humanIsBledOut = false;
     this.weaponSystem.reset(this.scene);
     this.weaponSystem.syncActiveWeapon(this.playerController.state.weapons[0]);
 
@@ -481,6 +534,9 @@ export class GameEngine {
     this.wasPointerLocked = false;
 
     this.aiPilotEnabled = withAI;
+    this.aiSimSpeed = 1;
+    this.isAutoEvolving = false;
+    this.autoEvolveTimer = 0;
     this.aiDecisionAccum = 0;
     this.lastAiControl = null;
     this.smoothedAiControl = null;
@@ -493,13 +549,30 @@ export class GameEngine {
       ? `${this.activeBrainMeta.name} deployed — scanning perimeter`
       : 'Human Control — press [TAB] for AI Pilot';
     this.neuralNet.resetMemory();
-    this.neuralOverlay.setVisible(withAI);
+    this.squadManager.reset(isSquad, isCoopHuman, this.neuralNet, difficulty);
+    this.neuralOverlay.setVisible(withAI || isSquad);
 
     this.phase = 'playing';
     this.audio.setAmbientEnabled(true);
     this.beginRound(1);
 
-    if (withAI) {
+    if (isFullSquadAI) {
+      this.playerController.exitPointerLock();
+      this.pushAnnouncement({
+        title: 'OPERATION LAZARUS // 4-AI SQUAD',
+        subtitle: 'ALPHA • BRAVO • CHARLIE • DELTA — [1-4] POV CAM • [5] TAC-CAM',
+        accent: 'cyan',
+        duration: 4.0,
+      });
+    } else if (isCoopHuman) {
+      this.playerController.requestPointerLock();
+      this.pushAnnouncement({
+        title: 'CO-OP SQUAD DEPLOYED',
+        subtitle: 'YOU ARE ALPHA — [Q] AETHER SHROUD • 3 NEURAL SQUADMATES ONLINE',
+        accent: 'green',
+        duration: 4.0,
+      });
+    } else if (withAI) {
       this.playerController.exitPointerLock();
       this.pushAnnouncement({
         title: `AI PILOT: ${this.activeBrainMeta.name.toUpperCase()}`,
@@ -519,6 +592,7 @@ export class GameEngine {
     this.activeBrainMeta = found;
     this.neuralNet = NeuralNet.fromJSON(found);
     this.neuralNet.resetMemory();
+    this.squadManager.setBrainTemplate(this.neuralNet);
     this.aiDecisionAccum = 0;
     this.lastAiThought = `Loaded ${found.name} (Gen ${found.generation})`;
     this.pushAnnouncement({
@@ -532,6 +606,7 @@ export class GameEngine {
 
   private toggleAIPilot(): void {
     if (this.phase !== 'playing') return;
+    if (this.gameMode === 'squad_ai' || this.gameMode === 'coop_3ai') return;
     this.aiPilotEnabled = !this.aiPilotEnabled;
     this.neuralOverlay.setVisible(true);
     if (this.aiPilotEnabled) {
@@ -646,6 +721,7 @@ export class GameEngine {
     this.activeBrainMeta = newJson;
     this.neuralNet = NeuralNet.fromJSON(newJson);
     this.neuralNet.resetMemory();
+    this.squadManager.setBrainTemplate(this.neuralNet);
     this.neuralOverlay.updateBundle(this.aiBundle);
 
     this.lastAiThought = `Live Gen ${nextGen} evolved — Fit ${Math.round(bestFit).toLocaleString()} (R${bestMetrics.roundReached}, ${bestMetrics.kills} kills)`;
@@ -661,12 +737,55 @@ export class GameEngine {
   private buildSensorSnapshot(): SensorWorldSnapshot {
     const p = this.playerController.state;
     const activeWeapon = p.weapons[p.activeWeaponIndex] ?? createWeaponInstance('m1911');
+    const activePapTier = getWeaponPapTier(activeWeapon);
+    const activePower = getWeaponPower(activeWeapon.id, activePapTier);
     const magSize = getWeaponMagSize(activeWeapon);
     const maxReserve = getWeaponMaxReserve(activeWeapon);
+    const maxSlots = p.perks.has('mule_kick') ? 3 : 2;
+    const hasEmptySlot = p.weapons.length < maxSlots;
 
-    const interactables: SensorWorldSnapshot['interactables'] = [];
+    const px = p.position.x;
+    const pz = p.position.z;
+    const fwdX = -Math.sin(p.yaw);
+    const fwdZ = -Math.cos(p.yaw);
 
-    // Doors connecting an unlocked zone to a locked zone
+    // Reachable zones include door-unlocked zones PLUS player's current zone (supports Crouch Vent entry!)
+    const reachableZones = new Set<ZoneId>(this.unlockedZones);
+    reachableZones.add(p.currentZone);
+
+    const borderDoors: SensorWorldSnapshot['borderDoors'] = [];
+    const availableStations: SensorWorldSnapshot['availableStations'] = [];
+
+    // Exact [F] Prompt-In-Front-Of-Me selection (mirrors Interactables.ts & env_cuda.py 1:1)
+    let bestPromptScore = Infinity;
+    let activePrompt: SensorActivePrompt = {
+      kind: 'none',
+      canAfford: false,
+      cost: 0,
+      weaponDelta: 0,
+    };
+
+    const considerPrompt = (
+      tx: number,
+      tz: number,
+      maxReach: number,
+      prompt: SensorActivePrompt,
+      prioBonus = 0
+    ): void => {
+      const dx = tx - px;
+      const dz = tz - pz;
+      const hd = Math.hypot(dx, dz);
+      if (hd > maxReach) return;
+      const dot = hd > 1e-4 ? (dx * fwdX + dz * fwdZ) / hd : 1.0;
+      if (hd > 1.35 && dot < 0.1) return;
+      const score = hd - dot * 1.45 - prioBonus;
+      if (score < bestPromptScore) {
+        bestPromptScore = score;
+        activePrompt = prompt;
+      }
+    };
+
+    // 1. Doors (6-bit doorMask + unbiased border doors + prompt check)
     let doorMask = 0;
     for (let dIdx = 0; dIdx < this.builtMap.doors.length; dIdx++) {
       const door = this.builtMap.doors[dIdx];
@@ -675,168 +794,271 @@ export class GameEngine {
         continue;
       }
       const [zA, zB] = door.def.connects;
-      const aOpen = this.unlockedZones.has(zA);
-      const bOpen = this.unlockedZones.has(zB);
-      if (aOpen !== bOpen) {
-        interactables.push({
+      const aReach = reachableZones.has(zA);
+      const bReach = reachableZones.has(zB);
+      if (aReach || bReach) {
+        borderDoors.push({
           x: door.def.x,
           z: door.def.z,
           cost: door.def.cost,
-          priority: !this.powerOn ? 0.85 : 0.55,
-          canUseNow: true,
-          zone: aOpen ? zA : zB,
           doorIndex: dIdx,
+        });
+        considerPrompt(door.def.x, door.def.z, 3.15, {
+          kind: 'door',
+          canAfford: p.points >= door.def.cost,
+          cost: door.def.cost,
+          weaponDelta: 0,
+          label: door.def.name,
         });
       }
     }
 
-    // Power Switch
-    if (!this.powerOn && this.unlockedZones.has(MAP_DATA.powerSwitch.zone)) {
-      interactables.push({
+    // 2. Power Switch
+    if (!this.powerOn && reachableZones.has(MAP_DATA.powerSwitch.zone)) {
+      availableStations.push({
         x: MAP_DATA.powerSwitch.x,
         z: MAP_DATA.powerSwitch.z,
         cost: 0,
-        priority: 1.0,
-        canUseNow: true,
-        zone: MAP_DATA.powerSwitch.zone,
+        kind: 'power',
       });
+      if (MAP_DATA.powerSwitch.zone === p.currentZone) {
+        considerPrompt(
+          MAP_DATA.powerSwitch.x,
+          MAP_DATA.powerSwitch.z,
+          2.85,
+          {
+            kind: 'power',
+            canAfford: true,
+            cost: 0,
+            weaponDelta: 0,
+            label: 'Power Switch',
+          },
+          0.25
+        );
+      }
     }
 
-    // Perk-a-Cola Machines
+    // 3. Perk-a-Cola Machines
     for (const pm of MAP_DATA.perkMachines) {
-      if (!this.unlockedZones.has(pm.zone)) continue;
+      if (!reachableZones.has(pm.zone)) continue;
       if (p.perks.has(pm.id)) continue;
       const spec = PERKS[pm.id];
       if (spec.requiresPower && !this.powerOn) continue;
       if (pm.id === 'quick_revive' && p.quickReviveUses >= (spec.maxUsesSolo ?? 3)) continue;
-      const prio = pm.id === 'juggernog' ? 0.96 : pm.id === 'speed_cola' ? 0.82 : pm.id === 'double_tap' ? 0.80 : 0.68;
-      interactables.push({
+      availableStations.push({
         x: pm.x,
         z: pm.z,
         cost: spec.cost,
-        priority: prio,
-        canUseNow: true,
-        zone: pm.zone,
+        kind: 'perk',
       });
-    }
-
-    // Pack-a-Punch (supports Tier I -> II -> III)
-    if (this.powerOn && this.unlockedZones.has(MAP_DATA.packAPunch.zone)) {
-      const nextPapCost = getPapNextCost(activeWeapon);
-      const canPap =
-        this.interactables.packAPunch.state === 'ready' ||
-        (this.interactables.packAPunch.state === 'idle' && nextPapCost !== null);
-      if (canPap) {
-        interactables.push({
-          x: MAP_DATA.packAPunch.x,
-          z: MAP_DATA.packAPunch.z,
-          cost: this.interactables.packAPunch.state === 'ready' ? 0 : nextPapCost ?? MAP_DATA.packAPunch.cost,
-          priority: this.interactables.packAPunch.state === 'ready' ? 0.99 : 0.95,
-          canUseNow: true,
-          zone: MAP_DATA.packAPunch.zone,
+      if (pm.zone === p.currentZone) {
+        considerPrompt(pm.x, pm.z, 2.85, {
+          kind: 'perk',
+          canAfford: p.points >= spec.cost,
+          cost: spec.cost,
+          weaponDelta: 0,
+          label: spec.name,
         });
       }
     }
 
-    // Armor & Tactical Benches
+    // 4. Pack-a-Punch (3-Tier I/II/III)
+    const papReady = this.interactables.packAPunch.state === 'ready';
+    const papIdle = this.interactables.packAPunch.state === 'idle';
+    if (this.powerOn && reachableZones.has(MAP_DATA.packAPunch.zone)) {
+      const nextPapCost = getPapNextCost(activeWeapon);
+      if (papReady || (papIdle && nextPapCost !== null)) {
+        const papCost = papReady ? 0 : nextPapCost ?? MAP_DATA.packAPunch.cost;
+        availableStations.push({
+          x: MAP_DATA.packAPunch.x,
+          z: MAP_DATA.packAPunch.z,
+          cost: papCost,
+          kind: 'pap',
+        });
+        if (MAP_DATA.packAPunch.zone === p.currentZone) {
+          considerPrompt(
+            MAP_DATA.packAPunch.x,
+            MAP_DATA.packAPunch.z,
+            3.1,
+            {
+              kind: 'pap',
+              canAfford: papReady || p.points >= papCost,
+              cost: papCost,
+              weaponDelta: 0.15,
+              label: papReady ? 'Claim PaP Weapon' : 'Pack-a-Punch',
+            },
+            papReady ? 0.4 : 0.1
+          );
+        }
+      }
+    }
+
+    // 5. Armor & Tactical Benches (Armor Plates -> Monkey Bombs)
     for (const bench of MAP_DATA.armorBenches) {
-      if (!this.unlockedZones.has(bench.zone)) continue;
-      if (p.armor < p.maxArmor * 0.5) {
-        interactables.push({
+      if (!reachableZones.has(bench.zone)) continue;
+      const needsArmor = p.armor < p.maxArmor;
+      const needsMonkey = p.monkeyBombs < p.maxMonkeyBombs;
+      if (p.armor < p.maxArmor * 0.7 || needsMonkey) {
+        availableStations.push({
           x: bench.x,
           z: bench.z,
           cost: 1000,
-          priority: 0.84,
-          canUseNow: true,
-          zone: bench.zone,
+          kind: 'armor_bench',
+        });
+      }
+      if (bench.zone === p.currentZone && (needsArmor || needsMonkey)) {
+        considerPrompt(bench.x, bench.z, 2.85, {
+          kind: 'armor_bench',
+          canAfford: p.points >= 1000,
+          cost: 1000,
+          weaponDelta: 0,
+          label: needsArmor ? 'Armor Plates' : 'Monkey Bombs',
         });
       }
     }
 
-    // Ammo Cache Crates
+    // 6. Ammo Cache Crates
     for (const cache of MAP_DATA.ammoCaches) {
-      if (!this.unlockedZones.has(cache.zone)) continue;
-      if (activeWeapon.reserveAmmo < maxReserve * 0.35) {
-        interactables.push({
+      if (!reachableZones.has(cache.zone)) continue;
+      const cacheCost = getAmmoCacheCost(activeWeapon);
+      if (activeWeapon.reserveAmmo < maxReserve * 0.45) {
+        availableStations.push({
           x: cache.x,
           z: cache.z,
-          cost: getAmmoCacheCost(activeWeapon),
-          priority: 0.78,
-          canUseNow: true,
-          zone: cache.zone,
+          cost: cacheCost,
+          kind: 'ammo_refill',
+        });
+      }
+      if (cache.zone === p.currentZone && activeWeapon.reserveAmmo < maxReserve) {
+        considerPrompt(cache.x, cache.z, 2.85, {
+          kind: 'ammo_refill',
+          canAfford: p.points >= cacheCost,
+          cost: cacheCost,
+          weaponDelta: 0,
+          label: 'Ammo Cache',
         });
       }
     }
 
-    // Wall-Buys
+    // 7. Wall-Buys (prompt ALWAYS visible when standing near; only in station beacon if ammo refill or empty slot!)
     for (const wb of MAP_DATA.wallBuys) {
-      if (!this.unlockedZones.has(wb.zone)) continue;
+      if (!reachableZones.has(wb.zone)) continue;
       const owned = p.weapons.find((w) => w.id === wb.weaponId);
-      const cost = owned ? (owned.upgraded ? 4500 : Math.floor(wb.cost / 2)) : wb.cost;
-      const lowAmmo = owned ? owned.reserveAmmo < getWeaponMaxReserve(owned) * 0.45 : true;
-      const maxSlots = p.perks.has('mule_kick') ? 3 : 2;
-      if (!owned || lowAmmo) {
-        interactables.push({
-          x: wb.x,
-          z: wb.z,
-          cost,
-          priority: owned ? 0.55 : p.weapons.length < maxSlots ? 0.78 : 0.45,
-          canUseNow: true,
-          zone: wb.zone,
-        });
-      }
-    }
-
-    // Active Mystery Box
-    const boxPos = this.interactables.getActiveMysteryBoxPosition();
-    if (boxPos) {
-      const boxZone = getZoneAt(boxPos.x, boxPos.z);
-      if (this.unlockedZones.has(boxZone)) {
-        const boxReady = this.interactables.mysteryBox.state === 'ready';
-        const boxIdle = this.interactables.mysteryBox.state === 'idle';
-        if (boxReady || boxIdle) {
-          interactables.push({
-            x: boxPos.x,
-            z: boxPos.z,
-            cost: boxReady ? 0 : this.powerUpManager.isActive('fire_sale') ? 10 : 950,
-            priority: boxReady ? 0.99 : 0.72,
-            canUseNow: true,
-            zone: boxZone,
+      if (owned) {
+        const ownedMaxRes = getWeaponMaxReserve(owned);
+        const ammoCost = getWeaponPapTier(owned) > 0 || owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
+        if (owned.reserveAmmo < ownedMaxRes * 0.45) {
+          availableStations.push({
+            x: wb.x,
+            z: wb.z,
+            cost: ammoCost,
+            kind: 'ammo_refill',
+          });
+        }
+        if (wb.zone === p.currentZone && owned.reserveAmmo < ownedMaxRes) {
+          considerPrompt(wb.x, wb.z, 2.85, {
+            kind: 'ammo_refill',
+            canAfford: p.points >= ammoCost,
+            cost: ammoCost,
+            weaponDelta: 0,
+            label: `${WEAPONS[wb.weaponId].name} Ammo`,
+          });
+        }
+      } else {
+        const wbPower = getWeaponPower(wb.weaponId, 0);
+        const weaponDelta = hasEmptySlot
+          ? Math.max(0.35, wbPower)
+          : Math.max(-1, Math.min(1, wbPower - activePower));
+        if (hasEmptySlot) {
+          availableStations.push({
+            x: wb.x,
+            z: wb.z,
+            cost: wb.cost,
+            kind: 'wallbuy_gun',
+          });
+        }
+        if (wb.zone === p.currentZone) {
+          considerPrompt(wb.x, wb.z, 2.85, {
+            kind: 'wallbuy_gun',
+            canAfford: p.points >= wb.cost,
+            cost: wb.cost,
+            weaponDelta,
+            label: WEAPONS[wb.weaponId].name,
           });
         }
       }
     }
 
-    // Damaged Barriers
-    for (const b of this.builtMap.barriers) {
-      if (!this.unlockedZones.has(b.def.zone)) continue;
-      if (b.planks < b.maxPlanks) {
-        interactables.push({
-          x: b.def.insidePos.x,
-          z: b.def.insidePos.z,
-          cost: 0,
-          priority: 0.2,
-          canUseNow: true,
-          zone: b.def.zone,
-        });
+    // 8. Active Mystery Box (prompt ALWAYS visible with exact rolled weapon delta; beacon only when ready or empty slot!)
+    const boxPos = this.interactables.getActiveMysteryBoxPosition();
+    const boxReady = this.interactables.mysteryBox.state === 'ready';
+    const boxIdle = this.interactables.mysteryBox.state === 'idle';
+    if (boxPos) {
+      const boxZone = getZoneAt(boxPos.x, boxPos.z);
+      if (reachableZones.has(boxZone) && (boxReady || boxIdle)) {
+        const boxCost = boxReady ? 0 : this.powerUpManager.isActive('fire_sale') ? 10 : 950;
+        const rolledId = this.interactables.mysteryBox.rolledWeaponId;
+        const boxDelta =
+          boxReady && rolledId
+            ? hasEmptySlot
+              ? Math.max(0.4, getWeaponPower(rolledId, 0))
+              : Math.max(-1, Math.min(1, getWeaponPower(rolledId, 0) - activePower))
+            : hasEmptySlot
+              ? 0.45
+              : Math.max(-1, Math.min(1, 0.55 - activePower));
+        if (boxReady || hasEmptySlot) {
+          availableStations.push({
+            x: boxPos.x,
+            z: boxPos.z,
+            cost: boxCost,
+            kind: 'mysterybox',
+          });
+        }
+        if (boxZone === p.currentZone) {
+          considerPrompt(
+            boxPos.x,
+            boxPos.z,
+            3.05,
+            {
+              kind: 'mysterybox',
+              canAfford: boxReady || p.points >= boxCost,
+              cost: boxCost,
+              weaponDelta: boxDelta,
+              label: boxReady && rolledId ? `Take ${WEAPONS[rolledId].name}` : 'Mystery Box',
+            },
+            boxReady ? 0.35 : 0.1
+          );
+        }
       }
     }
 
-    // Check if alternate weapon slot has usable ammo
+    // Check alternate weapon slot with highest power & usable ammo
     let altWeaponHasAmmo = false;
+    let altWeaponId: WeaponId | undefined;
+    let altWeaponPapTier = 0;
+    let bestAltPower = -1;
     for (let i = 0; i < p.weapons.length; i++) {
-      if (i !== p.activeWeaponIndex && p.weapons[i].ammoInMag + p.weapons[i].reserveAmmo > 0) {
+      const w = p.weapons[i];
+      if (i !== p.activeWeaponIndex && w.ammoInMag + w.reserveAmmo > 0) {
         altWeaponHasAmmo = true;
-        break;
+        const tier = getWeaponPapTier(w);
+        const pwr = getWeaponPower(w.id, tier);
+        if (pwr > bestAltPower) {
+          bestAltPower = pwr;
+          altWeaponId = w.id;
+          altWeaponPapTier = tier;
+        }
       }
     }
 
     // Compute per-zombie actual horizontal velocities over 20 Hz ticks
     const activeIds = new Set<number>();
     const zSnaps: SensorWorldSnapshot['zombies'] = [];
+    let bossActive = false;
     for (const z of this.zombieManager.zombies) {
       const alive = z.state !== 'dying' && !z.countedDead;
       if (!alive) continue;
+      if (z.isBoss) bossActive = true;
       activeIds.add(z.id);
       const prev = this.aiZombieVelCache.get(z.id);
       let zvx = 0;
@@ -852,17 +1074,19 @@ export class GameEngine {
         this.aiZombieVelCache.set(z.id, { x: z.position.x, z: z.position.z, vx: 0, vz: 0 });
       }
       const headY =
-        z.kind === 'hellhound'
-          ? z.position.y + 0.72
-          : z.kind === 'crawler'
-            ? z.position.y + 0.44
-            : z.kind === 'panzer_soldat'
-              ? z.position.y + 2.15
-              : z.kind === 'tesla_abomination'
-                ? z.position.y + 2.32
-                : z.kind === 'brute'
-                  ? z.position.y + 2.08
-                  : z.position.y + 1.64;
+        z.kind === 'lazarus_warden'
+          ? z.position.y + 2.75
+          : z.kind === 'hellhound'
+            ? z.position.y + 0.72
+            : z.kind === 'crawler'
+              ? z.position.y + 0.44
+              : z.kind === 'panzer_soldat'
+                ? z.position.y + 2.22
+                : z.kind === 'tesla_abomination'
+                  ? z.position.y + 2.34
+                  : z.kind === 'brute'
+                    ? z.position.y + 2.08
+                    : z.position.y + 1.64;
       zSnaps.push({
         x: z.position.x,
         y: z.position.y,
@@ -875,6 +1099,7 @@ export class GameEngine {
         alive: true,
         isCrawler: z.kind === 'crawler',
         isHellhound: z.kind === 'hellhound',
+        isBoss: z.isBoss,
       });
     }
     for (const id of this.aiZombieVelCache.keys()) {
@@ -882,9 +1107,9 @@ export class GameEngine {
     }
 
     return {
-      playerX: p.position.x,
+      playerX: px,
       playerY: p.position.y,
-      playerZ: p.position.z,
+      playerZ: pz,
       playerVx: p.velocity.x,
       playerVz: p.velocity.z,
       playerYaw: p.yaw,
@@ -893,6 +1118,9 @@ export class GameEngine {
       doorMask,
       hp: p.hp,
       maxHp: p.maxHp,
+      armor: p.armor,
+      maxArmor: p.maxArmor,
+      hitGraceActive: p.hitGraceTimer > 0,
       stamina: p.stamina,
       maxStamina: p.maxStamina,
       points: p.points,
@@ -903,31 +1131,152 @@ export class GameEngine {
       isReloading: this.weaponSystem.isReloading,
       grenades: p.grenades,
       maxGrenades: p.maxGrenades,
+      monkeyBombs: p.monkeyBombs,
+      maxMonkeyBombs: p.maxMonkeyBombs,
+      isSliding: p.isSliding,
+      isCrouching: p.isCrouching,
+      isGrounded: p.isGrounded,
+      slideReady: p.slideCooldown <= 0 && p.stamina >= 18,
       hasJuggernog: p.perks.has('juggernog'),
+      hasPhdSlider: p.perks.has('phd_slider'),
       powerOn: this.powerOn,
+      round: this.zombieManager.round,
+      bossActive,
+      monkeyActive: this.weaponSystem.getActiveMonkeyBombPosition() !== null,
+      claimReady: papReady || boxReady,
       activeWeaponId: activeWeapon.id,
       activeWeaponUpgraded: activeWeapon.upgraded,
+      activeWeaponPapTier: activePapTier,
       altWeaponHasAmmo,
+      altWeaponId,
+      altWeaponPapTier,
       unlockedZones: this.unlockedZones,
       ownedPerks: p.perks,
-      weapons: p.weapons.map((w) => ({ id: w.id, upgraded: w.upgraded })),
+      weapons: p.weapons.map((w) => ({
+        id: w.id,
+        upgraded: w.upgraded,
+        papTier: getWeaponPapTier(w),
+      })),
       zombies: zSnaps,
-      interactables,
+      borderDoors,
+      availableStations,
+      activePrompt,
       powerUps: this.powerUpManager.drops.map((d) => ({
         x: d.position.x,
         z: d.position.z,
         type: d.type,
       })),
-      promptAffordable: Boolean(this.currentPrompt && this.currentPrompt.canAfford),
     };
   }
 
+  private getCachedActiveColliders(): AABB[] {
+    if (!this.activeCollidersCache) {
+      this.activeCollidersCache = getActiveColliders(this.builtMap);
+    }
+    return this.activeCollidersCache;
+  }
+
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
-    if (e.code === 'Tab' && this.phase === 'playing') {
+    if (this.phase !== 'playing') return;
+    if (e.code === 'Tab' && (this.gameMode === 'solo' || this.gameMode === 'solo_ai')) {
       e.preventDefault();
       this.toggleAIPilot();
+      return;
+    }
+    if (this.gameMode === 'squad_ai') {
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        e.preventDefault();
+        this.pauseGame();
+        return;
+      }
+      if (e.code === 'KeyM') {
+        this.settings.showMinimap = !this.settings.showMinimap;
+        return;
+      }
+      if (e.code === 'Digit1') this.squadManager.activeCameraIndex = 0;
+      else if (e.code === 'Digit2') this.squadManager.activeCameraIndex = 1;
+      else if (e.code === 'Digit3') this.squadManager.activeCameraIndex = 2;
+      else if (e.code === 'Digit4') this.squadManager.activeCameraIndex = 3;
+      else if (e.code === 'Digit5') this.squadManager.activeCameraIndex = 4;
+    } else if (this.gameMode === 'coop_3ai' && e.code === 'KeyQ' && !e.repeat) {
+      const colliders = this.getCachedActiveColliders();
+      this.squadManager.triggerHumanFieldUpgrade(this.buildSquadStepContext(0.016, colliders));
     }
   };
+
+  private openDoorById(doorId: string): void {
+    const door = this.builtMap.doors.find((d) => d.def.id === doorId);
+    if (!door || door.isOpen) return;
+    door.isOpen = true;
+    door.openProgress = 1;
+    setDoorOpenVisual(door, 1);
+    this.activeCollidersCache = null;
+    this.navGrid.rebuildBlocked(this.getCachedActiveColliders());
+    this.unlockedZones = this.navGrid.getReachableZones(this.builtMap.doors);
+    this.stats.doorsOpened++;
+    this.audio.playDoorOpen();
+    this.pushAnnouncement({
+      title: `${door.def.name.toUpperCase()} OPENED`,
+      subtitle: 'NEW SECTOR UNLOCKED',
+      accent: 'gold',
+      duration: 2.5,
+    });
+  }
+
+  private buildSquadStepContext(dt: number, colliders: AABB[]) {
+    return {
+      dt,
+      round: this.zombieManager.round,
+      difficulty: this.settings.difficulty,
+      powerOn: this.powerOn,
+      instaKill: this.powerUpManager.isActive('insta_kill'),
+      doublePoints: this.powerUpManager.isActive('double_points'),
+      monkeyBombActive: this.weaponSystem.getActiveMonkeyBombPosition() !== null,
+      unlockedZones: this.unlockedZones,
+      builtMap: this.builtMap,
+      colliders,
+      zombies: this.zombieManager,
+      powerUps: this.powerUpManager,
+      vfx: this.vfx,
+      onDoorOpened: (doorId: string) => this.openDoorById(doorId),
+      onPowerActivated: () => {
+        if (!this.powerOn) {
+          this.powerOn = true;
+          this.builtMap.powerSwitch.lever.rotation.x = 0.65;
+          this.audio.playPowerOn();
+          this.pushAnnouncement({
+            title: 'GRID POWER RESTORED',
+            subtitle: '3 CONTAINMENT RELAYS NOW ONLINE — OVERLOAD ALL 3',
+            accent: 'cyan',
+            duration: 3.5,
+          });
+        }
+      },
+      onMonkeyThrown: (pos: THREE.Vector3, dir?: THREE.Vector3) => {
+        this.weaponSystem.throwMonkeyBomb(
+          pos.clone(),
+          dir ? dir.clone() : new THREE.Vector3(0, 0.25, -1),
+          this.scene
+        );
+        this.audio.playMonkeyBomb('throw');
+      },
+      onAnnounce: (title: string, subtitle: string, accent: 'blood' | 'gold' | 'cyan' | 'green') => {
+        this.pushAnnouncement({ title, subtitle, accent, duration: 3.0 });
+      },
+      onMissionComplete: () => {
+        this.audio.playBossCue('defeated');
+        this.pushAnnouncement({
+          title: 'OPERATION LAZARUS COMPLETE!',
+          subtitle: 'THE LAZARUS WARDEN SLAIN — BUNKER 04 LIBERATED (+5000 SQUAD ESSENCE)',
+          accent: 'gold',
+          duration: 6.0,
+        });
+      },
+      onTrapKills: (count: number) => {
+        this.stats.kills += count;
+      },
+    };
+  }
 
   private beginRound(round: number): void {
     this.stats.round = round;
@@ -943,6 +1292,9 @@ export class GameEngine {
     }
 
     this.powerUpManager.onNewRound();
+    if (this.squadManager.enabled) {
+      this.squadManager.respawnDownedOnNewRound();
+    }
     this.zombieManager.startRound(round, this.unlockedZones, this.builtMap.barriers);
     this.roundTransitionFlash = 1.0;
     this.audio.playRoundChange(isDog);
@@ -996,6 +1348,20 @@ export class GameEngine {
     this.aiPilotEnabled = false;
     this.aiSimSpeed = 1;
     this.isAutoEvolving = false;
+    this.autoEvolveTimer = 0;
+    this.powerOn = false;
+    this.activeCollidersCache = null;
+    for (const door of this.builtMap.doors) {
+      door.isOpen = false;
+      door.openProgress = 0;
+      setDoorOpenVisual(door, 1);
+    }
+    this.builtMap.powerSwitch.lever.rotation.x = -0.6;
+    this.squadManager.reset(false, false);
+    this.zombieManager.reset(this.settings.difficulty);
+    this.powerUpManager.reset();
+    this.weaponSystem.reset(this.scene);
+    this.vfx.clear();
     this.neuralOverlay.setVisible(false);
     this.playerController.exitPointerLock();
     this.audio.setAmbientEnabled(false);
@@ -1049,15 +1415,16 @@ export class GameEngine {
       this.camera.position
     );
 
-    // Fog tint shift during Hellhound rounds
+    // Fog tint shift during Hellhound rounds (zero-alloc scratch Color)
     if (this.scene.fog instanceof THREE.FogExp2) {
-      const targetFogColor =
+      const targetHex =
         this.phase === 'playing' && this.zombieManager.isHellhoundRound
-          ? new THREE.Color(0x220a0a)
+          ? 0x220a0a
           : this.powerOn
-            ? new THREE.Color(0x0c141d)
-            : new THREE.Color(0x090d14);
-      this.scene.fog.color.lerp(targetFogColor, Math.min(1, dt * 2.5));
+            ? 0x0c141d
+            : 0x090d14;
+      this.fogColorScratch.setHex(targetHex);
+      this.scene.fog.color.lerp(this.fogColorScratch, Math.min(1, dt * 2.5));
       const targetDensity =
         this.phase === 'playing' && this.zombieManager.isHellhoundRound
           ? 0.044
@@ -1109,10 +1476,165 @@ export class GameEngine {
     }
     this.wasPointerLocked = this.playerController.pointerLocked;
 
-    const colliders = getActiveColliders(this.builtMap);
+    const colliders = this.getCachedActiveColliders();
 
     // Live Neural Network Pilot inference locked at 20 Hz (dt = 0.05s matching env_cuda.py)
     // with smooth inter-tick continuous camera & movement interpolation
+    // -----------------------------------------------------------------------
+    // 4-AI SQUAD CO-OP SPECTATE MODE (All 4 neural operators live!)
+    // -----------------------------------------------------------------------
+    if (this.gameMode === 'squad_ai') {
+      if (this.isAutoEvolving) {
+        this.autoEvolveTimer += dt;
+        if (this.autoEvolveTimer >= 6.0) {
+          this.autoEvolveTimer = 0;
+          this.runLiveEvolutionStep();
+        }
+      }
+      this.bossFlameSfxTimer = Math.max(0, this.bossFlameSfxTimer - dt);
+
+      const sqCtx = this.buildSquadStepContext(dt, colliders);
+      this.squadManager.update(sqCtx);
+
+      // Tick WeaponSystem projectiles (Monkey Bombs + POV viewmodel animation) so bombs never freeze!
+      const watchOp = this.squadManager.getPrimaryCameraOperator();
+      const wsResult = this.weaponSystem.update(
+        dt,
+        this.playerController.state,
+        Math.min(1, Math.hypot(watchOp.vel.x, watchOp.vel.z) / 7.5),
+        this.scene,
+        colliders
+      );
+      if (this.weaponSystem.getActiveMonkeyBombPosition() !== null) {
+        this.monkeyJingleTimer -= dt;
+        if (this.monkeyJingleTimer <= 0) {
+          this.audio.playMonkeyBomb('jingle');
+          this.monkeyJingleTimer = 1.45;
+        }
+      } else {
+        this.monkeyJingleTimer = 0;
+      }
+      for (const det of wsResult.monkeyDetonations) {
+        this.audio.playMonkeyBomb('detonate');
+        this.vfx.spawnExplosion(det.position, det.radius, 0xffaa22);
+        this.vfx.spawnShockwaveRing(det.position, det.radius, 0xfacc15);
+        const results = this.zombieManager.damageZombiesInRadius(
+          det.position,
+          det.radius,
+          det.damage,
+          this.powerUpManager.isActive('insta_kill'),
+          this.powerUpManager.isActive('double_points'),
+          true,
+          14.0
+        );
+        for (const r of results) {
+          if (r.killed) {
+            this.stats.kills++;
+            this.squadManager.applyPowerUpPoints(Math.round(r.pointsAwarded * 0.25));
+            this.powerUpManager.maybeDrop(r.zombie.position);
+          }
+        }
+      }
+
+      const isTacCam = this.squadManager.activeCameraIndex === 4;
+      const zombieRefPos = isTacCam
+        ? this.squadManager.getSquadCentroid(this.centroidScratch)
+        : watchOp.pos;
+      const zUpdate = this.zombieManager.update(
+        dt,
+        zombieRefPos,
+        !isTacCam && watchOp.isDowned,
+        this.unlockedZones,
+        this.builtMap.barriers,
+        colliders,
+        this.audio,
+        {
+          monkeyBombPos: this.weaponSystem.getActiveMonkeyBombPosition(),
+          playerEyeY: zombieRefPos.y + 1.65,
+          squadTargets: this.squadManager.getSquadTargetsForZombies(),
+          slowField: this.squadManager.getActiveSlowField(),
+        }
+      );
+
+      for (const sh of zUpdate.squadHits) {
+        const res = this.squadManager.applySquadHit(sh.targetIndex, sh.damage, sh.from, sh.knockback);
+        if (res.downedNow) {
+          const downedOp = this.squadManager.operators[sh.targetIndex];
+          this.pushAnnouncement({
+            title: `${downedOp.meta.callsign} DOWNED!`,
+            subtitle: 'SQUADMATES CAN REVIVE WITH [F] OR HEALING AURA',
+            accent: 'blood',
+            duration: 3.0,
+          });
+        }
+      }
+
+      this.squadManager.ingestBossEvents(zUpdate.bossEvents);
+      this.processBossEvents(zUpdate);
+
+      if (zUpdate.barrierTornPositions.length > 0) {
+        for (const b of this.builtMap.barriers) syncBarrierPlanks(b);
+        for (const pos of zUpdate.barrierTornPositions) this.vfx.spawnWoodSplinters(pos);
+      }
+      for (const hPos of zUpdate.hellhoundSpawnPositions) {
+        this.vfx.spawnHellhoundLightning(hPos);
+      }
+      if (zUpdate.lastHellhoundDeathPos) {
+        this.powerUpManager.maybeDrop(zUpdate.lastHellhoundDeathPos, 'max_ammo', false);
+      }
+
+      // Live Power-Up pickup & squad-wide effects in 4-AI Squad Co-Op!
+      this.updatePowerUpsShared(dt, zombieRefPos, this.squadManager.getLivingPositions());
+
+      if (zUpdate.roundCompleted) {
+        this.pushAnnouncement({
+          title: `ROUND ${this.zombieManager.round} CLEARED`,
+          subtitle: 'SQUAD REGROUPING FOR NEXT WAVE',
+          accent: 'gold',
+          duration: 3.0,
+        });
+      }
+      if (zUpdate.nextRoundReady) {
+        this.beginRound(this.zombieManager.round + 1);
+      }
+
+      this.stats.kills = Math.max(
+        this.stats.kills,
+        this.squadManager.operators.reduce((acc, o) => acc + o.kills, 0)
+      );
+      this.stats.headshots = this.squadManager.operators.reduce((acc, o) => acc + o.headshots, 0);
+
+      if (isTacCam) {
+        const centroid = this.squadManager.getSquadCentroid(this.centroidScratch);
+        this.tacCamTargetScratch.set(centroid.x, 16.5, centroid.z + 11.5);
+        this.camera.position.lerp(this.tacCamTargetScratch, 1 - Math.exp(-5 * dt));
+        this.camera.lookAt(centroid.x, 0.8, centroid.z - 1.5);
+        this.camera.fov += (68 - this.camera.fov) * Math.min(1, dt * 8);
+        this.camera.updateProjectionMatrix();
+      } else {
+        const eyeY = watchOp.isDowned ? 0.55 : watchOp.isSliding ? 0.82 : watchOp.isCrouching ? 1.05 : 1.65;
+        this.camera.position.set(watchOp.pos.x, watchOp.pos.y + eyeY, watchOp.pos.z);
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.set(watchOp.pitch, watchOp.yaw, 0);
+        this.camera.fov += (this.settings.fov - this.camera.fov) * Math.min(1, dt * 10);
+        this.camera.updateProjectionMatrix();
+        const curW = watchOp.weapons[watchOp.activeWeaponIndex] ?? watchOp.weapons[0];
+        this.weaponSystem.syncActiveWeapon(curW);
+      }
+
+      if (this.squadManager.isSquadWiped()) {
+        this.phase = 'gameover';
+        this.audio.setAmbientEnabled(false);
+        this.audio.playGameOver();
+        this.pushHUDState();
+        return;
+      }
+
+      this.vfx.update(dt);
+      this.pushHUDState();
+      return;
+    }
+
     let aiControl: AIControlOutput | undefined;
     if (this.aiPilotEnabled) {
       if (this.isAutoEvolving) {
@@ -1147,6 +1669,7 @@ export class GameEngine {
 
         const snap = this.buildSensorSnapshot();
         extractSensors(snap, colliders, this.sensorBuf);
+        this.neuralNet.neutralizeSquadSensors(this.sensorBuf);
         const outputs = this.neuralNet.forward(this.sensorBuf);
         this.lastAiControl = decodeOutputsToControl(outputs);
         const detected = detectActiveTactics(snap, this.sensorBuf, this.lastAiControl);
@@ -1176,10 +1699,18 @@ export class GameEngine {
           this.smoothedAiControl.interact = this.lastAiControl.interact;
           this.smoothedAiControl.grenade = this.lastAiControl.grenade;
           this.smoothedAiControl.switchWeapon = this.lastAiControl.switchWeapon;
+          this.smoothedAiControl.jump = this.lastAiControl.jump;
+          this.smoothedAiControl.crouchSlide = this.lastAiControl.crouchSlide;
+          this.smoothedAiControl.monkeyBomb = this.lastAiControl.monkeyBomb;
+          this.smoothedAiControl.fieldUpgrade = this.lastAiControl.fieldUpgrade;
         }
         aiControl = this.smoothedAiControl;
       }
     }
+
+    // Apply Aether Shroud 1.3x phase cloak speed boost to Human Alpha in coop_3ai
+    this.playerController.speedMultiplier =
+      this.gameMode === 'coop_3ai' && this.squadManager.isHumanAlphaCloaked() ? 1.3 : 1.0;
 
     const input = this.playerController.update(dt, colliders, true, aiControl);
 
@@ -1234,20 +1765,39 @@ export class GameEngine {
       }
     }
 
-    // Quick Revive solo self-revive countdown
+    // Quick Revive self-revive OR Co-Op 30s bleedout timer when Human Alpha is downed
     if (player.isDowned) {
-      player.reviveTimer += dt;
-      if (player.reviveTimer >= REVIVE_DURATION) {
-        this.playerController.completeRevive();
-        this.zombieManager.knockbackNear(player.position, 7.5, 16);
-        this.vfx.spawnExplosion(player.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 5.0, 0x38bdf8);
-        this.audio.playPowerUp('max_ammo');
-        this.pushAnnouncement({
-          title: 'REVIVED',
-          subtitle: 'QUICK REVIVE EXPENDED',
-          accent: 'cyan',
-          duration: 2.5,
-        });
+      if (this.gameMode !== 'coop_3ai' || this.humanUsingQuickRevive) {
+        player.reviveTimer += dt;
+        if (player.reviveTimer >= REVIVE_DURATION) {
+          this.humanUsingQuickRevive = false;
+          this.humanBleedoutTimer = 30.0;
+          this.humanIsBledOut = false;
+          this.playerController.completeRevive();
+          this.zombieManager.knockbackNear(player.position, 7.5, 16);
+          this.vfx.spawnExplosion(player.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 5.0, 0x38bdf8);
+          this.audio.playPowerUp('max_ammo');
+          this.pushAnnouncement({
+            title: 'REVIVED',
+            subtitle: 'QUICK REVIVE EXPENDED',
+            accent: 'cyan',
+            duration: 2.5,
+          });
+        }
+      } else if (!this.humanIsBledOut) {
+        this.humanBleedoutTimer = Math.max(0, this.humanBleedoutTimer - dt);
+        if (this.humanBleedoutTimer <= 0) {
+          this.humanIsBledOut = true;
+          player.perks.clear();
+          player.maxHp = this.settings.difficulty === 'hardcore' ? 80 : 100;
+          player.maxStamina = 100;
+          this.pushAnnouncement({
+            title: 'BLED OUT — SPECTATING SQUAD',
+            subtitle: 'RESPAWNING NEXT ROUND (PERKS LOST)',
+            accent: 'blood',
+            duration: 4.0,
+          });
+        }
       }
     }
 
@@ -1437,6 +1987,82 @@ export class GameEngine {
       }
     }
 
+    // Sync Human Alpha + 3 AI Teammates BEFORE map interactables so Revive/Relay/Trap get priority & never double-consume [F]!
+    let squadSpecialPrompt: HUDState['prompt'] = null;
+    let squadConsumedInteract = false;
+    if (this.gameMode === 'coop_3ai') {
+      this.squadManager.syncHumanAlphaFromPlayer(
+        player.position,
+        player.velocity,
+        player.yaw,
+        player.pitch,
+        player.hp,
+        player.maxHp,
+        player.armor,
+        player.isDowned,
+        player.points,
+        player.weapons,
+        player.activeWeaponIndex,
+        player.perks,
+        player.isCrouching,
+        player.isSliding,
+        {
+          reloadTimer: this.weaponSystem.isReloading ? 0.5 : 0,
+          stamina: player.stamina,
+          maxStamina: player.maxStamina,
+          grenades: player.grenades,
+          monkeyBombs: player.monkeyBombs,
+          isGrounded: player.isGrounded,
+          hitGraceTimer: player.hitGraceTimer,
+          bleedoutTimer: this.humanBleedoutTimer,
+          isBledOut: this.humanIsBledOut,
+        }
+      );
+      const sqCtx = this.buildSquadStepContext(dt, colliders);
+      this.squadManager.update(sqCtx);
+      const specialRes = this.squadManager.tryHumanSpecialInteract(sqCtx, input.wantsInteract, input.interactHeld);
+      if (specialRes && specialRes.prompt.kind !== 'none') {
+        squadConsumedInteract = specialRes.consumedInteract;
+        squadSpecialPrompt = {
+          id: specialRes.prompt.kind,
+          label: specialRes.prompt.label ?? specialRes.prompt.kind.toUpperCase(),
+          cost: specialRes.prompt.cost > 0 ? specialRes.prompt.cost : undefined,
+          canAfford: specialRes.prompt.canAfford,
+          requiresHold: specialRes.requiresHold,
+          holdProgress: specialRes.holdProgress,
+          kind: specialRes.prompt.kind as NonNullable<HUDState['prompt']>['kind'],
+        };
+      }
+
+      // Bidirectional sync: apply Bravo Healing Aura, AI Revives, Relay/Warden/Trap points & respawn back to Human Alpha!
+      const mut = this.squadManager.consumeHumanAlphaMutations();
+      if (mut.pointsDelta !== 0) {
+        player.points = Math.max(0, player.points + mut.pointsDelta);
+        if (mut.pointsDelta > 0) {
+          player.totalPointsEarned += mut.pointsDelta;
+          this.hud.pushPointEvent(mut.pointsDelta, 'SQUAD', false);
+        } else {
+          this.hud.pushPointEvent(Math.abs(mut.pointsDelta), 'TRAP', true);
+        }
+      }
+      if (mut.revived || mut.respawned) {
+        this.humanUsingQuickRevive = false;
+        this.humanBleedoutTimer = 30.0;
+        this.humanIsBledOut = false;
+        this.playerController.completeRevive();
+        if (mut.respawned) {
+          player.position.set(MAP_DATA.playerSpawn.x, 0, MAP_DATA.playerSpawn.z);
+          player.velocity.set(0, 0, 0);
+        }
+        this.audio.playPowerUp('max_ammo');
+      } else if (mut.healToFull && !player.isDowned) {
+        player.hp = player.maxHp;
+      }
+      if (mut.armorRefilled) {
+        this.playerController.refillArmor(150);
+      }
+    }
+
     // Update Interactables (Doors, Barriers, Wall-Buys, Perks, Mystery Box, Power, 3-Tier PaP, Armor Benches, Ammo Caches)
     this.currentPrompt = this.interactables.update(
       dt,
@@ -1451,7 +2077,8 @@ export class GameEngine {
         audio: this.audio,
         vfx: this.vfx,
         onDoorOpened: (door: DoorRuntime) => {
-          this.navGrid.rebuildBlocked(getActiveColliders(this.builtMap));
+          this.activeCollidersCache = null;
+          this.navGrid.rebuildBlocked(this.getCachedActiveColliders());
           this.unlockedZones = this.navGrid.getReachableZones(this.builtMap.doors);
           this.pushAnnouncement({
             title: `${door.def.name.toUpperCase()} OPENED`,
@@ -1487,9 +2114,14 @@ export class GameEngine {
           this.stats[stat]++;
         },
       },
-      input.wantsInteract,
-      input.interactHeld
+      squadConsumedInteract ? false : input.wantsInteract,
+      squadConsumedInteract ? false : input.interactHeld
     );
+
+    // Revive prompt ALWAYS takes priority over doors/barriers/wall-buys!
+    if (squadSpecialPrompt && (squadSpecialPrompt.kind === 'revive' || !this.currentPrompt)) {
+      this.currentPrompt = squadSpecialPrompt;
+    }
 
     // Update Zombies & Multi-Phase Bosses
     const zUpdate = this.zombieManager.update(
@@ -1503,79 +2135,42 @@ export class GameEngine {
       {
         monkeyBombPos: this.weaponSystem.getActiveMonkeyBombPosition(),
         playerEyeY: this.playerController.getEyePosition().y,
+        squadTargets: this.gameMode === 'coop_3ai' ? this.squadManager.getSquadTargetsForZombies() : undefined,
+        slowField: this.gameMode === 'coop_3ai' ? this.squadManager.getActiveSlowField() : null,
       }
     );
 
     for (const hit of zUpdate.playerHits) {
-      this.applyPlayerHit(hit.damage, hit.from, false);
+      this.applyPlayerHit(hit.damage, hit.from, false, hit.knockback);
     }
-
-    // Boss Spawn & Special Attack VFX / Audio
-    if (zUpdate.bossSpawnedKind) {
-      this.audio.playBossCue('spawn');
-      this.pushAnnouncement({
-        title:
-          zUpdate.bossSpawnedKind === 'panzer_soldat'
-            ? 'PANZER SOLDAT'
-            : 'TESLA ABOMINATION',
-        subtitle:
-          zUpdate.bossSpawnedKind === 'panzer_soldat'
-            ? 'KRIEG-09 DEPLOYED — TARGET VISOR & CHEST CORE'
-            : 'SUBJECT ZERO DEPLOYED — BAIT CHARGE INTO PILLARS',
-        accent: 'blood',
-        duration: 4.0,
-      });
-    }
-
-    for (const bev of zUpdate.bossEvents) {
-      switch (bev.type) {
-        case 'flamethrower':
-          this.vfx.spawnFlamethrowerBurst(bev.from, bev.dir, bev.range);
-          if (this.bossFlameSfxTimer <= 0) {
-            this.audio.playBossCue('flamethrower');
-            this.bossFlameSfxTimer = 0.55;
+    if (this.gameMode === 'coop_3ai') {
+      for (const sh of zUpdate.squadHits) {
+        if (sh.targetIndex > 0) {
+          const sRes = this.squadManager.applySquadHit(sh.targetIndex, sh.damage, sh.from, sh.knockback);
+          if (sRes.downedNow) {
+            const downedOp = this.squadManager.operators[sh.targetIndex];
+            this.pushAnnouncement({
+              title: `${downedOp.meta.callsign} DOWNED!`,
+              subtitle: 'HOLD [F] NEAR TEAMMATE TO REVIVE',
+              accent: 'blood',
+              duration: 3.0,
+            });
           }
-          break;
-        case 'leap_telegraph':
-          this.vfx.spawnGroundTelegraph(bev.pos, bev.radius, bev.duration, 0xef4444);
-          this.audio.playBossCue('jetpack');
-          break;
-        case 'leap_impact':
-          this.vfx.spawnShockwaveRing(bev.pos, bev.radius, 0xf97316);
-          this.vfx.spawnExplosion(bev.pos, bev.radius * 0.7, 0xff6622);
-          this.audio.playExplosion();
-          break;
-        case 'beam_charge':
-          this.audio.playBossCue('beam');
-          break;
-        case 'beam_fire':
-          this.vfx.spawnLightningChain([bev.from, bev.to], 0x38bdf8);
-          break;
-        case 'boss_stagger':
-          this.audio.playBossCue('stagger');
-          this.vfx.spawnArmorSparks(bev.pos);
-          this.pushAnnouncement({
-            title: 'WEAKPOINT EXPOSED',
-            subtitle:
-              bev.kind === 'panzer_soldat'
-                ? 'FACEPLATE SHATTERED — DEAL CRITICAL DAMAGE'
-                : 'ABOMINATION STUNNED — HIT DORSAL CRYSTALS',
-            accent: 'cyan',
-            duration: 2.5,
-          });
-          break;
-        case 'phase_enrage':
-          this.audio.playBossCue('charge');
-          this.vfx.spawnShockwaveRing(bev.pos, 5.0, 0x38bdf8);
-          this.pushAnnouncement({
-            title: 'PHASE II ENRAGED',
-            subtitle: 'SUBJECT ZERO OVERCHARGED',
-            accent: 'blood',
-            duration: 2.8,
-          });
-          break;
+        }
+      }
+      this.squadManager.ingestBossEvents(zUpdate.bossEvents);
+      if (this.squadManager.isSquadWiped()) {
+        this.phase = 'gameover';
+        this.playerController.exitPointerLock();
+        this.audio.setAmbientEnabled(false);
+        this.audio.playGameOver();
+        this.pushHUDState();
+        return;
       }
     }
+
+    // Shared Boss Spawn & Special Attack VFX / Audio (covers Panzer, Tesla & 3-Phase Lazarus Warden!)
+    this.processBossEvents(zUpdate);
 
     for (const ek of zUpdate.elementalKillResults) {
       this.processDamageResult(ek, false, ek.zombie.position.clone().add(new THREE.Vector3(0, 1.0, 0)));
@@ -1611,10 +2206,125 @@ export class GameEngine {
       this.beginRound(this.zombieManager.round + 1);
     }
 
-    // Update Power-Ups
-    this.powerUpManager.update(
+    // Update Power-Ups (squad-aware pickup & effects in coop_3ai!)
+    this.updatePowerUpsShared(
       dt,
       player.position,
+      this.gameMode === 'coop_3ai' ? this.squadManager.getLivingPositions() : undefined
+    );
+
+    // Update VFX
+    this.vfx.update(dt);
+
+    // Sync total points stat & push HUD
+    this.stats.totalPoints = player.totalPointsEarned;
+    this.pushHUDState();
+  }
+
+  private processBossEvents(
+    zUpdate: ReturnType<ZombieManager['update']>
+  ): void {
+    if (zUpdate.bossSpawnedKind) {
+      this.audio.playBossCue('spawn');
+      const title =
+        zUpdate.bossSpawnedKind === 'lazarus_warden'
+          ? 'THE LAZARUS WARDEN'
+          : zUpdate.bossSpawnedKind === 'panzer_soldat'
+            ? 'PANZER SOLDAT'
+            : 'TESLA ABOMINATION';
+      const subtitle =
+        zUpdate.bossSpawnedKind === 'lazarus_warden'
+          ? '3-PHASE RAID BOSS ACTIVE — EVADE PILLARS & JUMP SHOCKWAVES'
+          : zUpdate.bossSpawnedKind === 'panzer_soldat'
+            ? 'KRIEG-09 DEPLOYED — TARGET VISOR & CHEST CORE'
+            : 'SUBJECT ZERO DEPLOYED — BAIT CHARGE INTO PILLARS';
+      this.pushAnnouncement({ title, subtitle, accent: 'blood', duration: 4.0 });
+    }
+
+    for (const bev of zUpdate.bossEvents) {
+      switch (bev.type) {
+        case 'flamethrower':
+          this.vfx.spawnFlamethrowerBurst(bev.from, bev.dir, bev.range);
+          if (this.bossFlameSfxTimer <= 0) {
+            this.audio.playBossCue('flamethrower');
+            this.bossFlameSfxTimer = 0.55;
+          }
+          break;
+        case 'leap_telegraph':
+          this.vfx.spawnGroundTelegraph(bev.pos, bev.radius, bev.duration, 0xef4444);
+          this.audio.playBossCue('jetpack');
+          break;
+        case 'leap_impact':
+          this.vfx.spawnShockwaveRing(bev.pos, bev.radius, 0xf97316);
+          this.vfx.spawnExplosion(bev.pos, bev.radius * 0.7, 0xff6622);
+          this.audio.playExplosion();
+          break;
+        case 'beam_charge':
+          this.audio.playBossCue('beam');
+          break;
+        case 'beam_fire':
+          this.vfx.spawnLightningChain([bev.from, bev.to], 0x38bdf8);
+          break;
+        case 'warden_pillar_telegraph':
+          this.vfx.spawnGroundTelegraph(bev.pos, bev.radius, bev.duration, 0xff4500);
+          break;
+        case 'warden_pillar_strike':
+          this.vfx.spawnExplosion(bev.pos.clone().add(new THREE.Vector3(0, 0.8, 0)), bev.radius, 0xff3322);
+          this.audio.playExplosion();
+          break;
+        case 'warden_shockwave_telegraph':
+          this.vfx.spawnGroundTelegraph(bev.pos, 4.5, bev.duration, 0x38bdf8);
+          break;
+        case 'warden_shockwave':
+          this.vfx.spawnShockwaveRing(bev.pos, bev.maxRadius, 0x38bdf8);
+          this.audio.playBossCue('charge');
+          break;
+        case 'boss_stagger':
+          this.audio.playBossCue('stagger');
+          this.vfx.spawnArmorSparks(bev.pos);
+          this.pushAnnouncement({
+            title: 'WEAKPOINT EXPOSED',
+            subtitle:
+              bev.kind === 'panzer_soldat'
+                ? 'FACEPLATE SHATTERED — DEAL CRITICAL DAMAGE'
+                : 'BOSS STUNNED — DEAL CRITICAL DAMAGE',
+            accent: 'cyan',
+            duration: 2.5,
+          });
+          break;
+        case 'phase_enrage': {
+          this.audio.playBossCue('charge');
+          this.vfx.spawnShockwaveRing(bev.pos, 5.5, 0xff2244);
+          const bossState = this.zombieManager.getActiveBossState();
+          const phaseNum = bossState?.phase ?? 2;
+          const bossLabel =
+            bev.kind === 'lazarus_warden'
+              ? 'THE LAZARUS WARDEN'
+              : bev.kind === 'panzer_soldat'
+                ? 'PANZER SOLDAT'
+                : 'TESLA ABOMINATION';
+          this.pushAnnouncement({
+            title: phaseNum >= 3 ? 'PHASE III OVERDRIVE' : 'PHASE II ENRAGED',
+            subtitle: `${bossLabel} SURGING — CRAWLERS INBOUND`,
+            accent: 'blood',
+            duration: 2.8,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private updatePowerUpsShared(
+    dt: number,
+    refPos: THREE.Vector3,
+    extraPositions?: readonly THREE.Vector3[]
+  ): void {
+    const player = this.playerController.state;
+    const isSquad = this.gameMode === 'squad_ai' || this.gameMode === 'coop_3ai';
+    this.powerUpManager.update(
+      dt,
+      refPos,
       {
         onMaxAmmo: () => {
           for (const w of player.weapons) {
@@ -1623,6 +2333,7 @@ export class GameEngine {
           }
           player.grenades = player.maxGrenades;
           this.weaponSystem.cancelReload();
+          if (isSquad) this.squadManager.applyPowerUpMaxAmmo();
         },
         onNuke: () => {
           this.nukeFlash = 1.0;
@@ -1639,8 +2350,8 @@ export class GameEngine {
             b.planks = b.maxPlanks;
             syncBarrierPlanks(b);
           }
-          // Modern CoD Zombies Carpenter also repairs player Armor Vest!
           this.playerController.refillArmor(150);
+          if (isSquad) this.squadManager.applyPowerUpCarpenter();
         },
         onFireSaleStart: () => {
           this.interactables.setFireSale(true);
@@ -1650,23 +2361,20 @@ export class GameEngine {
         },
         onAnnounce: (ev) => this.pushAnnouncement(ev),
         onAwardPoints: (pts, label) => {
-          const gained = this.playerController.awardPoints(
-            pts,
-            this.powerUpManager.isActive('double_points')
-          );
-          this.stats.totalPoints = player.totalPointsEarned;
-          this.hud.pushPointEvent(gained, label, false);
+          const mult = this.powerUpManager.isActive('double_points') ? 2 : 1;
+          if (this.gameMode !== 'squad_ai') {
+            const gained = this.playerController.awardPoints(pts, mult === 2);
+            this.stats.totalPoints = player.totalPointsEarned;
+            this.hud.pushPointEvent(gained, label, false);
+          }
+          if (isSquad) {
+            this.squadManager.applyPowerUpPoints(pts * mult);
+          }
         },
       },
-      this.audio
+      this.audio,
+      extraPositions
     );
-
-    // Update VFX
-    this.vfx.update(dt);
-
-    // Sync total points stat & push HUD
-    this.stats.totalPoints = player.totalPointsEarned;
-    this.pushHUDState();
   }
 
   private handleWeaponFire(
@@ -1948,6 +2656,9 @@ export class GameEngine {
       this.stats.kills++;
       if (res.isHeadshot) this.stats.headshots++;
       if (isMelee) this.stats.meleeKills++;
+      if (this.gameMode === 'coop_3ai') {
+        this.squadManager.recordHumanAlphaKill(res.isHeadshot);
+      }
 
       // Mule Kick passive: 20% chance on kill to restore +8% ammo to active weapon
       if (player.perks.has('mule_kick') && Math.random() < 0.2) {
@@ -1998,14 +2709,26 @@ export class GameEngine {
     }
   }
 
-  private applyPlayerHit(amount: number, fromPos: THREE.Vector3, isExplosive = false): void {
+  private applyPlayerHit(
+    amount: number,
+    fromPos: THREE.Vector3,
+    isExplosive = false,
+    knockback?: number
+  ): void {
+    const squadAlive =
+      this.gameMode === 'coop_3ai' &&
+      this.squadManager.operators.slice(1).some((o) => !o.isDowned);
     const res = this.playerController.takeDamage(
       amount,
       fromPos,
       this.settings.difficulty,
-      isExplosive
+      isExplosive,
+      squadAlive
     );
     if (!res.hitApplied) return;
+    if (knockback && knockback > 0) {
+      this.playerController.applyKnockback(fromPos, knockback);
+    }
 
     if (res.armorHit) {
       this.audio.playArmorHit(res.armorBroken);
@@ -2018,18 +2741,28 @@ export class GameEngine {
 
     if (res.downed) {
       this.stats.downs++;
+      this.humanUsingQuickRevive = Boolean(res.usedQuickRevive);
+      this.humanBleedoutTimer = 30.0;
+      this.humanIsBledOut = false;
       if (res.gameOver) {
         this.phase = 'gameover';
         this.playerController.exitPointerLock();
         this.audio.setAmbientEnabled(false);
         this.audio.playGameOver();
         this.pushHUDState();
-      } else {
+      } else if (res.usedQuickRevive) {
         this.pushAnnouncement({
           title: 'DOWNED — QUICK REVIVE ACTIVE',
           subtitle: 'HOLD ON — REVIVING',
           accent: 'cyan',
           duration: 3.5,
+        });
+      } else {
+        this.pushAnnouncement({
+          title: 'ALPHA DOWNED — BLEEDING OUT (30s)',
+          subtitle: 'AI SQUADMATES CAN REVIVE YOU OR TRIGGER HEALING AURA!',
+          accent: 'blood',
+          duration: 4.0,
         });
       }
     }
@@ -2039,13 +2772,23 @@ export class GameEngine {
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
     if (this.phase === 'playing' || this.phase === 'paused') {
-      this.weaponSystem.renderViewmodel(this.renderer);
+      const hideViewmodel =
+        (this.gameMode === 'squad_ai' && this.squadManager.activeCameraIndex === 4) ||
+        (this.gameMode !== 'squad_ai' && this.playerController.state.weapons.length === 0);
+      if (!hideViewmodel) {
+        this.weaponSystem.renderViewmodel(this.renderer);
+      }
     }
   }
 
   private pushHUDState(): void {
+    const isSquadAI = this.gameMode === 'squad_ai';
+    const isSquad = isSquadAI || this.gameMode === 'coop_3ai';
+    const watchOp = isSquadAI ? this.squadManager.getPrimaryCameraOperator() : null;
     const player = this.playerController.state;
-    const activeWeapon = player.weapons[player.activeWeaponIndex] ?? createWeaponInstance('m1911');
+    const activeWeapon = watchOp
+      ? (watchOp.weapons[watchOp.activeWeaponIndex] ?? watchOp.weapons[0])
+      : (player.weapons[player.activeWeaponIndex] ?? createWeaponInstance('m1911'));
     const magSize = getWeaponMagSize(activeWeapon);
 
     const hudState: HUDState = {
@@ -2054,20 +2797,28 @@ export class GameEngine {
       isHellhoundRound: this.zombieManager.isHellhoundRound,
       roundTransitionFlash: this.roundTransitionFlash,
       zombiesRemaining: this.zombieManager.getRemainingInRound(),
-      hp: Math.max(0, Math.round(player.hp)),
-      maxHp: player.maxHp,
-      armor: Math.max(0, Math.round(player.armor)),
-      maxArmor: player.maxArmor,
-      armorFlash: player.armorFlash,
-      staminaRatio: player.maxStamina > 0 ? player.stamina / player.maxStamina : 1,
-      isCrouching: player.isCrouching,
-      isSliding: player.isSliding,
-      hurtFlash: player.hurtFlash,
-      damageDirection: player.damageDirection,
-      isDowned: player.isDowned,
-      reviveProgress: player.isDowned ? Math.min(1, player.reviveTimer / REVIVE_DURATION) : 0,
-      points: player.points,
-      perks: Array.from(player.perks),
+      hp: Math.max(0, Math.round(watchOp ? watchOp.hp : player.hp)),
+      maxHp: watchOp ? watchOp.maxHp : player.maxHp,
+      armor: Math.max(0, Math.round(watchOp ? watchOp.armor : player.armor)),
+      maxArmor: watchOp ? watchOp.maxArmor : player.maxArmor,
+      armorFlash: watchOp ? 0 : player.armorFlash,
+      staminaRatio: watchOp
+        ? watchOp.stamina / Math.max(1, watchOp.maxStamina)
+        : player.maxStamina > 0
+          ? player.stamina / player.maxStamina
+          : 1,
+      isCrouching: watchOp ? watchOp.isCrouching : player.isCrouching,
+      isSliding: watchOp ? watchOp.isSliding : player.isSliding,
+      hurtFlash: watchOp ? 0 : player.hurtFlash,
+      damageDirection: watchOp ? null : player.damageDirection,
+      isDowned: watchOp ? watchOp.isDowned : player.isDowned,
+      reviveProgress: watchOp
+        ? watchOp.reviveProgress
+        : player.isDowned
+          ? Math.min(1, player.reviveTimer / REVIVE_DURATION)
+          : 0,
+      points: Math.round(watchOp ? watchOp.points : player.points),
+      perks: Array.from(watchOp ? watchOp.perks : player.perks),
       weaponName: getWeaponDisplayName(activeWeapon),
       weaponUpgraded: activeWeapon.upgraded,
       weaponPapTier: getWeaponPapTier(activeWeapon),
@@ -2076,37 +2827,52 @@ export class GameEngine {
       ammoInMag: activeWeapon.ammoInMag,
       magSize,
       reserveAmmo: activeWeapon.reserveAmmo,
-      isReloading: this.weaponSystem.isReloading,
-      reloadProgress: this.weaponSystem.reloadProgress,
-      weaponSlots: player.weapons.map((w, idx) => ({
+      isReloading: watchOp ? watchOp.reloadTimer > 0 : this.weaponSystem.isReloading,
+      reloadProgress: watchOp
+        ? watchOp.reloadTimer > 0
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                1 -
+                  watchOp.reloadTimer /
+                    Math.max(
+                      0.1,
+                      WEAPONS[activeWeapon.id].reloadTime * (watchOp.perks.has('speed_cola') ? 0.5 : 1.0)
+                    )
+              )
+            )
+          : 0
+        : this.weaponSystem.reloadProgress,
+      weaponSlots: (watchOp ? watchOp.weapons : player.weapons).map((w, idx) => ({
         name: getWeaponDisplayName(w),
         upgraded: w.upgraded,
         papTier: getWeaponPapTier(w),
         ammoMod: w.ammoMod ?? 'none',
-        active: idx === player.activeWeaponIndex,
+        active: idx === (watchOp ? watchOp.activeWeaponIndex : player.activeWeaponIndex),
       })),
-      grenades: player.grenades,
-      monkeyBombs: player.monkeyBombs,
-      cookingGrenade: player.cookingGrenade,
-      grenadeCookRatio: player.cookingGrenade
+      grenades: watchOp ? watchOp.grenades : player.grenades,
+      monkeyBombs: watchOp ? watchOp.monkeyBombs : player.monkeyBombs,
+      cookingGrenade: watchOp ? false : player.cookingGrenade,
+      grenadeCookRatio: !watchOp && player.cookingGrenade
         ? Math.min(1, player.grenadeCookTime / GRENADE_FUSE_MAX)
         : 0,
       crosshairSpread: this.weaponSystem.crosshairSpread,
-      isAds: player.isAds,
+      isAds: watchOp ? watchOp.control.ads : player.isAds,
       hitmarkerType: this.hitmarkerType,
       hitmarkerAlpha: this.hitmarkerAlpha,
       prompt: this.currentPrompt,
       activePowerUps: this.powerUpManager.getActiveList(),
       activeBoss: this.zombieManager.getActiveBossState(),
-      zoneName: getZoneDisplayName(player.currentZone),
+      zoneName: getZoneDisplayName(watchOp ? watchOp.zone : player.currentZone),
       powerOn: this.powerOn,
-      pointerLocked: this.playerController.pointerLocked || this.aiPilotEnabled,
+      pointerLocked: this.playerController.pointerLocked || this.aiPilotEnabled || isSquadAI,
       stats: { ...this.stats },
       settings: { ...this.settings },
       minimap: {
-        playerX: player.position.x,
-        playerZ: player.position.z,
-        playerYaw: player.yaw,
+        playerX: watchOp ? watchOp.pos.x : player.position.x,
+        playerZ: watchOp ? watchOp.pos.z : player.position.z,
+        playerYaw: watchOp ? watchOp.yaw : player.yaw,
         unlockedZones: Array.from(this.unlockedZones),
         zombies: this.zombieManager.zombies
           .filter((z) => z.state !== 'dying')
@@ -2119,32 +2885,92 @@ export class GameEngine {
           x: d.def.x,
           z: d.def.z,
           isOpen: d.isOpen,
+          orientation: d.def.orientation,
         })),
+        squadmates: isSquad
+          ? this.squadManager.operators.map((o) => ({
+              x: o.pos.x,
+              z: o.pos.z,
+              yaw: o.yaw,
+              role: o.meta.role,
+              isDowned: o.isDowned,
+              active: isSquadAI ? o.meta.index === this.squadManager.activeCameraIndex : o.meta.index === 0,
+            }))
+          : undefined,
+        relays: isSquad
+          ? this.squadManager.relays.map((r) => ({ x: r.def.x, z: r.def.z, state: r.state }))
+          : undefined,
+        hazards: isSquad
+          ? this.squadManager.getActiveHazards().map((h) => ({ x: h.x, z: h.z, radius: h.currentRadius }))
+          : undefined,
       },
       nukeFlash: this.nukeFlash,
       fps: this.fps,
-      aiSummaryLabel: `GEN ${this.activeBrainMeta.generation} GRU`,
+      aiSummaryLabel: `GEN ${this.activeBrainMeta.generation} v4 TarMAC`,
+      gameMode: this.gameMode,
+      squad: isSquad ? this.squadManager.getSquadHUDState() : undefined,
+      mission: isSquad ? this.squadManager.getMissionHUDState() : undefined,
+      cameraLabel: isSquadAI
+        ? this.squadManager.activeCameraIndex === 4
+          ? 'OVERHEAD TAC-CAM [5]'
+          : `${this.squadManager.getPrimaryCameraOperator().meta.callsign} POV [${this.squadManager.activeCameraIndex + 1}]`
+        : undefined,
+      isTacCam: isSquadAI && this.squadManager.activeCameraIndex === 4,
+      fieldUpgrade: isSquad
+        ? {
+            id: (watchOp ?? this.squadManager.operators[0]).meta.fieldUpgrade,
+            label: (watchOp ?? this.squadManager.operators[0]).meta.fieldLabel,
+            charge: (watchOp ?? this.squadManager.operators[0]).fieldCharge,
+            active: (watchOp ?? this.squadManager.operators[0]).fieldActiveTimer > 0,
+          }
+        : undefined,
     };
 
     this.hud.update(hudState);
 
     if (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'gameover') {
+      // In squad_ai inspect active POV bot; in coop_3ai inspect Bravo (live AI teammate) + full 4x4 TarMAC attention!
+      const overlayOp = isSquadAI
+        ? this.squadManager.getPrimaryCameraOperator()
+        : this.gameMode === 'coop_3ai'
+          ? this.squadManager.operators[1]
+          : null;
       this.neuralOverlay.update(
         {
-          enabled: this.aiPilotEnabled,
-          brainName: this.activeBrainMeta.name,
+          enabled: this.aiPilotEnabled || isSquad,
+          brainName: overlayOp
+            ? `${overlayOp.meta.callsign} // ${this.activeBrainMeta.name}`
+            : this.activeBrainMeta.name,
           brainId: this.activeBrainMeta.id,
           generation: this.activeBrainMeta.generation,
           paramCount: getTotalParamCount(),
           simSpeed: this.aiSimSpeed,
           liveGenCount: this.liveGenCount,
           isLiveEvolving: this.isAutoEvolving,
-          activations: this.neuralNet.lastActivations,
-          activeTactics: this.lastAiTactics,
-          control: this.lastAiControl,
-          thoughtSummary: this.lastAiThought,
+          activations: overlayOp ? overlayOp.brain.lastActivations : this.neuralNet.lastActivations,
+          activeTactics: overlayOp ? overlayOp.activeTactics : this.lastAiTactics,
+          control: overlayOp ? overlayOp.control : this.lastAiControl,
+          thoughtSummary: overlayOp ? overlayOp.thoughtSummary : this.lastAiThought,
+          gameMode: this.gameMode,
+          isSquadMode: isSquad,
+          isTacCam: isSquadAI && this.squadManager.activeCameraIndex === 4,
+          activeOpIndex: isSquadAI
+            ? this.squadManager.activeCameraIndex
+            : this.gameMode === 'coop_3ai'
+              ? 1
+              : undefined,
+          squadAttnMatrix: isSquad ? this.squadManager.getSquadAttnMatrix() : undefined,
+          operatorRoles: isSquad
+            ? this.squadManager.operators.map((o) => ({
+                callsign: o.meta.callsign,
+                color: o.meta.colorHex,
+                isDowned: o.isDowned,
+                fieldActive: o.fieldActiveTimer > 0,
+                isHuman: o.isHuman,
+              }))
+            : undefined,
         },
-        this.neuralNet.getLayerWeights()
+        overlayOp ? overlayOp.brain.getLayerWeights() : this.neuralNet.getLayerWeights()
       );
     }
   }
@@ -2212,11 +3038,29 @@ export class GameEngine {
           },
         };
       },
-      deploy: (difficulty = 'classic') => this.startMatch(difficulty, false),
+      deploy: (difficulty = 'classic') => this.startMatch(difficulty, false, 'solo'),
       deployAI: (brainId?: string, difficulty = 'classic') => {
         if (brainId) this.selectBrain(brainId);
-        this.startMatch(difficulty, true);
+        this.startMatch(difficulty, true, 'solo_ai');
       },
+      deploySquadAI: (brainId?: string, difficulty = 'classic') => {
+        if (brainId) this.selectBrain(brainId);
+        this.startMatch(difficulty, true, 'squad_ai');
+      },
+      deployCoop3AI: (brainId?: string, difficulty = 'classic') => {
+        if (brainId) this.selectBrain(brainId);
+        this.startMatch(difficulty, false, 'coop_3ai');
+      },
+      setSquadCam: (camIndex: number) => {
+        this.squadManager.activeCameraIndex = Math.max(0, Math.min(4, Math.round(camIndex)));
+        this.pushHUDState();
+      },
+      getSquadState: () => ({
+        gameMode: this.gameMode,
+        cameraIndex: this.squadManager.activeCameraIndex,
+        squad: this.squadManager.getSquadHUDState(),
+        mission: this.squadManager.getMissionHUDState(),
+      }),
       setBrain: (brainId: string) => this.selectBrain(brainId),
       setAIPilot: (enabled: boolean) => {
         if (this.aiPilotEnabled !== enabled) this.toggleAIPilot();

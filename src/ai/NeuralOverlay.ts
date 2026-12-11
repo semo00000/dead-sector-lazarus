@@ -23,6 +23,7 @@ export interface NeuralOverlayCallbacks {
   onToggleAIPilot(): void;
   onEvolveGeneration(): void;
   onToggleAutoEvolve(): void;
+  onSelectSquadCam?(camIndex: number): void;
 }
 
 interface TacticDisplayMeta {
@@ -42,6 +43,14 @@ const TACTIC_CATALOG: readonly TacticDisplayMeta[] = [
   { id: 'crowd_grenade', shortLabel: 'Frag Clear', tone: 'crimson' },
   { id: 'powerup_intercept', shortLabel: 'Drop Pickup', tone: 'emerald' },
   { id: 'weapon_upgrade', shortLabel: 'Upgrades', tone: 'sky' },
+  { id: 'tactical_slide', shortLabel: 'Tactical Slide', tone: 'emerald' },
+  { id: 'vent_escape', shortLabel: 'Vent Escape', tone: 'sky' },
+  { id: 'monkey_decoy', shortLabel: 'Monkey Decoy', tone: 'amber' },
+  { id: 'armor_breakthrough', shortLabel: 'Gap Breacher', tone: 'crimson' },
+  { id: 'squad_revive', shortLabel: 'Squad Revive', tone: 'emerald' },
+  { id: 'field_upgrade_clutch', shortLabel: 'Field Upgrade', tone: 'sky' },
+  { id: 'relay_override', shortLabel: 'Relay Hold', tone: 'amber' },
+  { id: 'boss_hazard_dodge', shortLabel: 'Hazard Dodge', tone: 'crimson' },
 ];
 
 interface OutputMotorMeta {
@@ -64,6 +73,10 @@ const OUTPUT_MOTORS: readonly OutputMotorMeta[] = [
   { short: 'USE', bipolar: false, activeColor: '#fbbf24', negColor: '#fbbf24' },
   { short: 'GRN', bipolar: false, activeColor: '#fb923c', negColor: '#fb923c' },
   { short: 'SWP', bipolar: false, activeColor: '#38bdf8', negColor: '#38bdf8' },
+  { short: 'JMP', bipolar: false, activeColor: '#22c55e', negColor: '#22c55e' },
+  { short: 'SLD', bipolar: false, activeColor: '#a855f7', negColor: '#a855f7' },
+  { short: 'MNK', bipolar: false, activeColor: '#fbbf24', negColor: '#fbbf24' },
+  { short: 'FLD', bipolar: false, activeColor: '#38bdf8', negColor: '#38bdf8' },
 ];
 
 const SIM_SPEEDS: readonly number[] = [1, 2, 4];
@@ -148,8 +161,15 @@ export class NeuralOverlay {
   private readonly edgeAbs = new Float32Array(MAX_TOP_EDGES);
   private readonly edgeIsMem = new Uint8Array(MAX_TOP_EDGES);
 
-  // Decision & Tactics Strip
+  // Decision & Tactics Strip + v4 Squad TarMAC Heatmap & Cam Tabs
+  private readonly squadCamBarEl: HTMLDivElement;
+  private readonly squadCamBtnEls: HTMLButtonElement[] = [];
+  private readonly tarmacBoxEl: HTMLDivElement;
+  private readonly tarmacRowEls: HTMLDivElement[] = [];
+  private readonly tarmacCellEls: HTMLSpanElement[][] = [];
+  private readonly tarmacRowNameEls: HTMLSpanElement[] = [];
   private readonly thoughtTextEl: HTMLSpanElement;
+  private readonly tacticsEmptyEl: HTMLSpanElement;
   private readonly tacticPillEls = new Map<DiscoveredTacticId, HTMLSpanElement>();
   private readonly tacticHoldUntil = new Float64Array(TACTIC_CATALOG.length);
 
@@ -203,6 +223,8 @@ export class NeuralOverlay {
   private cachedParamCount = -1;
   private cachedThought = '';
   private cachedTacticMask = -1;
+  private cachedGameMode = '';
+  private cachedActiveCamIdx = -1;
   private pulsePhase = 0;
 
   // Bound event listeners for clean dispose()
@@ -339,7 +361,28 @@ export class NeuralOverlay {
 
     brainBar.append(brainLabel, this.brainPillsEl, this.brainSelectEl);
 
-    // Live Neural Network Canvas Viewport (380x210 logical px)
+    // Clickable [1..4] Operator POV + [5] Overhead Tac-Cam Bar (visible in squad_ai)
+    this.squadCamBarEl = document.createElement('div');
+    this.squadCamBarEl.className = 'nl-squad-cam-bar';
+    const camTabs = [
+      { idx: 0, label: '1 ALPHA', color: '#38bdf8' },
+      { idx: 1, label: '2 BRAVO', color: '#34d399' },
+      { idx: 2, label: '3 CHARLIE', color: '#f59e0b' },
+      { idx: 3, label: '4 DELTA', color: '#a855f7' },
+      { idx: 4, label: '5 TAC', color: '#e2e8f0' },
+    ];
+    for (const tab of camTabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'nl-cam-tab';
+      btn.style.setProperty('--cam-accent', tab.color);
+      btn.textContent = tab.label;
+      this.bindClick(btn, () => this.callbacks.onSelectSquadCam?.(tab.idx));
+      this.squadCamBtnEls.push(btn);
+      this.squadCamBarEl.appendChild(btn);
+    }
+
+    // Live Neural Network Canvas Viewport (380x224 logical px)
     const canvasFrame = document.createElement('div');
     canvasFrame.className = 'nl-canvas-frame';
 
@@ -353,7 +396,7 @@ export class NeuralOverlay {
 
     const archSpan = document.createElement('span');
     archSpan.className = 'nl-arch-text';
-    archSpan.textContent = `${NN_INPUT_SIZE}→${NN_ENCODER_SIZE}→GRU${NN_GRU_HIDDEN_SIZE}→${NN_HEAD_HIDDEN_SIZE}→${NN_OUTPUT_SIZE}`;
+    archSpan.textContent = `${NN_INPUT_SIZE}→${NN_ENCODER_SIZE}→GRU→TarMAC→${NN_HEAD_HIDDEN_SIZE}→${NN_OUTPUT_SIZE}`;
 
     const legendKeys = document.createElement('span');
     legendKeys.className = 'nl-legend-keys';
@@ -365,6 +408,51 @@ export class NeuralOverlay {
 
     canvasLegend.append(archSpan, legendKeys);
     canvasFrame.append(this.netCanvas, canvasLegend);
+
+    // Live 4x4 TarMAC Squad Attention Heatmap (visible in squad_ai & coop_3ai)
+    this.tarmacBoxEl = document.createElement('div');
+    this.tarmacBoxEl.className = 'nl-tarmac-box';
+
+    const tmHead = document.createElement('div');
+    tmHead.className = 'nl-tarmac-head';
+    const tmTitle = document.createElement('span');
+    tmTitle.className = 'nl-tarmac-title';
+    tmTitle.textContent = 'TARMAC 4×4 SQUAD ATTENTION';
+    const tmCols = document.createElement('div');
+    tmCols.className = 'nl-tarmac-cols';
+    for (const c of ['A', 'B', 'C', 'D']) {
+      const sp = document.createElement('span');
+      sp.textContent = c;
+      tmCols.appendChild(sp);
+    }
+    tmHead.append(tmTitle, tmCols);
+    this.tarmacBoxEl.appendChild(tmHead);
+
+    const shortRoles = ['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA'];
+    const roleColors = ['#38bdf8', '#34d399', '#f59e0b', '#a855f7'];
+    for (let r = 0; r < 4; r++) {
+      const row = document.createElement('div');
+      row.className = 'nl-tarmac-row';
+      const rName = document.createElement('span');
+      rName.className = 'nl-tarmac-rname';
+      rName.style.color = roleColors[r];
+      rName.textContent = shortRoles[r];
+      const cells = document.createElement('div');
+      cells.className = 'nl-tarmac-cells';
+      const cellArr: HTMLSpanElement[] = [];
+      for (let c = 0; c < 4; c++) {
+        const cell = document.createElement('span');
+        cell.className = 'nl-tarmac-cell';
+        cell.textContent = '25%';
+        cells.appendChild(cell);
+        cellArr.push(cell);
+      }
+      row.append(rName, cells);
+      this.tarmacBoxEl.appendChild(row);
+      this.tarmacRowEls.push(row);
+      this.tarmacRowNameEls.push(rName);
+      this.tarmacCellEls.push(cellArr);
+    }
 
     // Current Decision Pill
     const thoughtBar = document.createElement('div');
@@ -380,9 +468,14 @@ export class NeuralOverlay {
 
     thoughtBar.append(decisionTag, this.thoughtTextEl);
 
-    // Crisp Readable Tactic Badges
+    // Compact Single-Row Live Active Tactics Strip (full 18-tactic showcase lives inside AI Lab modal!)
     const tacticsGrid = document.createElement('div');
-    tacticsGrid.className = 'nl-tactics-grid';
+    tacticsGrid.className = 'nl-tactics-grid is-compact-active';
+
+    this.tacticsEmptyEl = document.createElement('span');
+    this.tacticsEmptyEl.className = 'nl-tactics-idle';
+    this.tacticsEmptyEl.textContent = 'Standing watch — open AI Lab for all 18 tactics';
+    tacticsGrid.appendChild(this.tacticsEmptyEl);
 
     for (const meta of TACTIC_CATALOG) {
       const pill = document.createElement('span');
@@ -433,7 +526,7 @@ export class NeuralOverlay {
     metaCounters.append(this.genCounterEl, this.paramCounterEl);
     evolveRow.append(this.evolveBtnEl, this.autoEvolveBtnEl, metaCounters);
 
-    body.append(brainBar, canvasFrame, thoughtBar, tacticsGrid, evolveRow);
+    body.append(this.squadCamBarEl, brainBar, canvasFrame, this.tarmacBoxEl, thoughtBar, tacticsGrid, evolveRow);
     this.panelEl.append(header, body);
 
     // ------------------------------------------------------------------------
@@ -470,7 +563,7 @@ export class NeuralOverlay {
 
     const labSubtitle = document.createElement('p');
     labSubtitle.className = 'nl-lab-subtitle';
-    labSubtitle.textContent = 'GRU-128 Recurrent Policy • Checkpoints & Training Telemetry';
+    labSubtitle.textContent = 'v4 TarMAC 4-AI Squad Policy • Checkpoints & Training Telemetry';
 
     labTitleGroup.append(labTitle, labSubtitle);
 
@@ -764,30 +857,52 @@ export class NeuralOverlay {
 
     const now = performance.now();
 
-    // 1. Pilot active / evolving state (dirty-checked)
+    // 1. Pilot active / evolving / game-mode state (dirty-checked)
+    const modeStr = telemetry.gameMode ?? 'solo_ai';
     if (
       this.cachedEnabled !== telemetry.enabled ||
-      this.cachedEvolving !== telemetry.isLiveEvolving
+      this.cachedEvolving !== telemetry.isLiveEvolving ||
+      this.cachedGameMode !== modeStr
     ) {
       this.cachedEnabled = telemetry.enabled;
       this.cachedEvolving = telemetry.isLiveEvolving;
+      this.cachedGameMode = modeStr;
 
+      const isSquad = modeStr === 'squad_ai' || modeStr === 'coop_3ai';
       this.panelEl.classList.toggle('is-human', !telemetry.enabled);
       this.panelEl.classList.toggle('is-evolving', telemetry.isLiveEvolving);
 
       if (telemetry.isLiveEvolving) {
         this.statusPillEl.textContent = 'Evolving';
+      } else if (modeStr === 'squad_ai') {
+        this.statusPillEl.textContent = '4-AI TarMAC';
+      } else if (modeStr === 'coop_3ai') {
+        this.statusPillEl.textContent = '3-AI Co-Op';
       } else if (telemetry.enabled) {
         this.statusPillEl.textContent = 'Active';
       } else {
         this.statusPillEl.textContent = 'Human Control';
       }
 
+      // Hide solo "Take Over [Tab]" button in squad_ai / coop_3ai so it never corrupts mode state
+      this.pilotBtnEl.style.display = isSquad ? 'none' : '';
       this.pilotBtnEl.classList.toggle('is-hand-to-ai', !telemetry.enabled);
       this.pilotBtnTextEl.textContent = telemetry.enabled ? 'Take Over' : 'Enable AI';
 
+      this.squadCamBarEl.classList.toggle('is-visible', modeStr === 'squad_ai');
+      this.tarmacBoxEl.classList.toggle('is-visible', isSquad);
+
       this.evolveBtnEl.classList.toggle('is-busy', telemetry.isLiveEvolving);
       this.evolveBtnEl.textContent = telemetry.isLiveEvolving ? 'Evolving...' : 'Evolve +1 Gen';
+    }
+
+    // 1b. Active squad cam tab highlight
+    const activeCam = telemetry.activeOpIndex ?? -1;
+    if (activeCam !== this.cachedActiveCamIdx) {
+      this.cachedActiveCamIdx = activeCam;
+      for (let i = 0; i < this.squadCamBtnEls.length; i++) {
+        this.squadCamBtnEls[i].classList.toggle('is-active', i === activeCam);
+      }
     }
 
     // 2. Speed pills (dirty-checked)
@@ -842,6 +957,7 @@ export class NeuralOverlay {
 
     if (mask !== this.cachedTacticMask) {
       this.cachedTacticMask = mask;
+      this.tacticsEmptyEl.style.display = mask === 0 ? '' : 'none';
       for (let j = 0; j < TACTIC_CATALOG.length; j++) {
         const meta = TACTIC_CATALOG[j];
         const isOn = (mask & (1 << j)) !== 0;
@@ -858,11 +974,14 @@ export class NeuralOverlay {
       }
     }
 
-    // 7. Throttled Live Neural Network Graph redraw (~25 Hz)
+    // 7. Throttled Live Neural Network Graph & 4x4 TarMAC Attention Heatmap redraw (~25 Hz)
     if (!this.collapsed && now - this.lastNetDrawMs >= NET_REDRAW_INTERVAL_MS) {
       this.lastNetDrawMs = now;
       this.pulsePhase = (this.pulsePhase + 0.065) % 1;
       this.renderNetworkCanvas(telemetry, weights);
+      if (telemetry.isSquadMode && telemetry.squadAttnMatrix) {
+        this.updateTarMACHeatmap(telemetry);
+      }
     }
   }
 
@@ -1052,23 +1171,57 @@ export class NeuralOverlay {
     }
   }
 
+  private updateTarMACHeatmap(telemetry: LiveAITelemetry): void {
+    const mat = telemetry.squadAttnMatrix;
+    if (!mat || mat.length < 4) return;
+    const roles = telemetry.operatorRoles;
+    const activeIdx = telemetry.activeOpIndex ?? -1;
+
+    for (let r = 0; r < 4; r++) {
+      const row = mat[r];
+      const rowEl = this.tarmacRowEls[r];
+      const roleInfo = roles?.[r];
+      rowEl.classList.toggle('is-focus', r === activeIdx);
+      rowEl.classList.toggle('is-downed', Boolean(roleInfo?.isDowned));
+      if (roleInfo) {
+        this.tarmacRowNameEls[r].textContent = roleInfo.isDowned
+          ? `${roleInfo.callsign.slice(0, 5)}!`
+          : roleInfo.isHuman
+            ? 'YOU'
+            : roleInfo.callsign;
+      }
+      for (let c = 0; c < 4; c++) {
+        const w = row && c < row.length ? Math.max(0, Math.min(1, row[c])) : 0.25;
+        const cell = this.tarmacCellEls[r][c];
+        const pct = Math.round(w * 100);
+        cell.textContent = `${pct}%`;
+        const isPeer = c !== r;
+        const alpha = (0.1 + w * 0.78).toFixed(2);
+        cell.style.background = isPeer
+          ? `rgba(56, 189, 248, ${alpha})`
+          : `rgba(148, 163, 184, ${(0.08 + w * 0.42).toFixed(2)})`;
+        cell.classList.toggle('is-hot', isPeer && w >= 0.34);
+      }
+    }
+  }
+
   private computeNodeLayout(w: number, h: number): void {
     this.layoutCachedW = w;
     this.layoutCachedH = h;
 
-    const topPad = 24;
-    const botPad = 14;
-    const usableH = Math.max(100, h - topPad - botPad);
+    const topPad = 20;
+    const botPad = 10;
+    const usableH = Math.max(120, h - topPad - botPad);
 
-    const xIn = Math.max(46, Math.round(w * 0.122));
-    const xEnc = Math.round(w * 0.3);
+    const xIn = Math.max(46, Math.round(w * 0.13));
+    const xEnc = Math.round(w * 0.305);
     const xGru = Math.round(w * 0.465);
     const xHead = Math.round(w * 0.595);
-    const xOut = Math.round(w * 0.71);
+    const xOut = Math.round(w * 0.705);
 
-    // Col 0: 32 pooled sensory nodes across 5 clear banks
-    const bankSizes = [6, 12, 4, 6, 4];
-    const bankGap = 4;
+    // Col 0: 32 semantic pooled sensory nodes across 7 true v4 banks (4+6+5+4+4+5+4 = 32)
+    const bankSizes = [4, 6, 5, 4, 4, 5, 4];
+    const bankGap = 3;
     const netSensH = usableH - bankGap * (bankSizes.length - 1);
     let cursorY = topPad;
     let nodeIdx = 0;
@@ -1101,10 +1254,42 @@ export class NeuralOverlay {
       this.posHeadY[i] = topPad + ((i + 0.5) / VIS_HEAD_COUNT) * usableH;
     }
 
-    // Col 4: 12 Output nodes
+    // Col 4: 16 Output motor nodes (clean non-overlapping spacing)
     for (let i = 0; i < NN_OUTPUT_SIZE; i++) {
       this.posOutX[i] = xOut;
       this.posOutY[i] = topPad + ((i + 0.5) / NN_OUTPUT_SIZE) * usableH;
+    }
+  }
+
+  private poolSemanticSensors(src: Float32Array, dst: Float32Array): void {
+    // True v4 168-sensor semantic bank mapping -> 32 visualized nodes (4+6+5+4+4+5+4)
+    const ranges: ReadonlyArray<[number, number, number, number]> = [
+      [0, 20, 0, 4],     // SELF
+      [20, 44, 4, 6],    // ZOM
+      [44, 68, 10, 5],   // RADAR
+      [68, 92, 15, 4],   // CMB
+      [92, 112, 19, 4],  // GPS
+      [112, 150, 23, 5], // SQD
+      [150, 168, 28, 4], // OBJ
+    ];
+    for (let r = 0; r < ranges.length; r++) {
+      const [sStart, sEnd, dStart, dCount] = ranges[r];
+      const sLen = sEnd - sStart;
+      for (let i = 0; i < dCount; i++) {
+        const a = sStart + Math.floor((i * sLen) / dCount);
+        const b = sStart + Math.max(Math.floor((i * sLen) / dCount) + 1, Math.floor(((i + 1) * sLen) / dCount));
+        let best = 0;
+        let bestAbs = -1;
+        for (let k = a; k < b && k < src.length; k++) {
+          const v = src[k];
+          const av = Math.abs(v);
+          if (av > bestAbs) {
+            bestAbs = av;
+            best = v;
+          }
+        }
+        dst[dStart + i] = clamp(best, -1, 1);
+      }
     }
   }
 
@@ -1176,22 +1361,24 @@ export class NeuralOverlay {
     ctx.fillText('Head', this.posHeadX[0], 5);
     ctx.fillText('Actions', Math.min(w - 28, this.posOutX[0] + 44), 5);
 
-    // Sensor bank labels on far left (11.5px IBM Plex Mono for clear scanning)
-    ctx.font = '600 11.5px "IBM Plex Mono", monospace';
+    // True v4 semantic sensor bank labels on far left
+    ctx.font = '600 9.5px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const bankRanges: ReadonlyArray<[string, number, number]> = [
-      ['VIT', 0, 5],
-      ['ZOM', 6, 17],
-      ['HRD', 18, 21],
-      ['LDR', 22, 27],
+      ['SELF', 0, 3],
+      ['ZOM', 4, 9],
+      ['RDR', 10, 14],
+      ['CMB', 15, 18],
+      ['GPS', 19, 22],
+      ['SQD', 23, 27],
       ['OBJ', 28, 31],
     ];
     ctx.fillStyle = '#94a3b8';
     for (let b = 0; b < bankRanges.length; b++) {
       const [label, sIdx, eIdx] = bankRanges[b];
       const midY = (this.posInY[sIdx] + this.posInY[eIdx]) * 0.5;
-      ctx.fillText(label, 6, midY);
+      ctx.fillText(label, 5, midY);
     }
 
     // 3. Clean highlight container around GRU Recurrent Memory Column + Self-Loop
@@ -1230,7 +1417,7 @@ export class NeuralOverlay {
 
     // 4. Pool activations & draw Top Strongest Active Synapses
     if (act) {
-      this.poolSignedPeak(act.inputs, this.visInBuf);
+      this.poolSemanticSensors(act.inputs, this.visInBuf);
       this.poolSignedPeak(act.encoder, this.visEncBuf);
       this.poolSignedPeak(act.gruHidden, this.visGruBuf);
       this.poolSignedPeak(act.headHidden, this.visHeadBuf);
@@ -1260,7 +1447,7 @@ export class NeuralOverlay {
         VIS_GRU_COUNT,
         weights?.gruWih,
         NN_ENCODER_SIZE,
-        NN_GRU_HIDDEN_SIZE,
+        NN_GRU_HIDDEN_SIZE * 3,
         this.posEncX,
         this.posEncY,
         this.posGruX,
@@ -1551,12 +1738,12 @@ export class NeuralOverlay {
     control: AIControlOutput | null,
     canvasW: number
   ): void {
-    const labelX = this.posOutX[0] + 7;
-    const barX = labelX + 36;
-    const barW = Math.max(40, canvasW - barX - 8);
-    const barH = 6;
+    const labelX = this.posOutX[0] + 6;
+    const barX = labelX + 30;
+    const barW = Math.max(40, canvasW - barX - 6);
+    const barH = 4.5;
 
-    ctx.font = '600 11.5px "IBM Plex Mono", monospace';
+    ctx.font = '600 9.5px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -1574,7 +1761,7 @@ export class NeuralOverlay {
             ? 'rgba(245, 158, 11, 0.32)'
             : 'rgba(56, 189, 248, 0.25)';
         ctx.beginPath();
-        ctx.arc(ox, oy, 5.2, 0, Math.PI * 2);
+        ctx.arc(ox, oy, 4.1, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -1584,7 +1771,7 @@ export class NeuralOverlay {
           : meta.activeColor
         : '#1e2430';
       ctx.beginPath();
-      ctx.arc(ox, oy, 3.1, 0, Math.PI * 2);
+      ctx.arc(ox, oy, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = isActive ? 'rgba(255, 255, 255, 0.78)' : 'rgba(255, 255, 255, 0.24)';
@@ -1654,9 +1841,17 @@ export class NeuralOverlay {
           return control.grenade;
         case 11:
           return control.switchWeapon;
+        case 12:
+          return control.jump;
+        case 13:
+          return control.crouchSlide;
+        case 14:
+          return control.monkeyBomb;
+        case 15:
+          return control.fieldUpgrade;
       }
     }
-    return idx < 4 ? Math.abs(rawVal) > 0.22 : rawVal > 0.55;
+    return idx < 4 ? Math.abs(rawVal) > 0.22 : rawVal > 0.5;
   }
 
   // ==========================================================================

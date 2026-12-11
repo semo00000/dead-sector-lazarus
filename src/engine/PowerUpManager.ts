@@ -553,11 +553,25 @@ export class PowerUpManager {
     });
   }
 
+  public dispose(): void {
+    this.reset();
+    this.auraTexture.dispose();
+    this.fireSaleTagTexture.dispose();
+    this.goldMat.dispose();
+    this.goldAccentMat.dispose();
+    this.darkRecessMat.dispose();
+    this.woodGoldMat.dispose();
+    this.greenGlowRingMat.dispose();
+    this.fireSaleFaceMat.dispose();
+    this.scene.remove(this.root);
+  }
+
   public update(
     dt: number,
     playerPos: THREE.Vector3,
     callbacks: PowerUpEffectCallbacks,
-    audio: IAudioEngine
+    audio: IAudioEngine,
+    extraPickupPositions?: readonly THREE.Vector3[]
   ): void {
     const step = Math.min(dt, 0.1);
     if (step <= 0) return;
@@ -616,12 +630,27 @@ export class PowerUpManager {
         drop.mesh.visible = true;
       }
 
-      // Pickup distance check (horizontal radius + generous vertical tolerance)
-      const dx = playerPos.x - drop.position.x;
-      const dz = playerPos.z - drop.position.z;
-      const horizDistSq = dx * dx + dz * dz;
-      const dy = Math.abs(playerPos.y - (BASE_HOVER_Y - 1.0));
-      if (horizDistSq <= PICKUP_RADIUS * PICKUP_RADIUS && dy < 2.4) {
+      // Pickup distance check (horizontal radius + generous vertical tolerance across player/squad)
+      let pickedUp = false;
+      const pickupSq = PICKUP_RADIUS * PICKUP_RADIUS;
+      if (extraPickupPositions && extraPickupPositions.length > 0) {
+        for (let pi = 0; pi < extraPickupPositions.length; pi++) {
+          const p = extraPickupPositions[pi];
+          const dx = p.x - drop.position.x;
+          const dz = p.z - drop.position.z;
+          if (dx * dx + dz * dz <= pickupSq && Math.abs(p.y - (BASE_HOVER_Y - 1.0)) < 2.4) {
+            pickedUp = true;
+            break;
+          }
+        }
+      } else {
+        const dx = playerPos.x - drop.position.x;
+        const dz = playerPos.z - drop.position.z;
+        if (dx * dx + dz * dz <= pickupSq && Math.abs(playerPos.y - (BASE_HOVER_Y - 1.0)) < 2.4) {
+          pickedUp = true;
+        }
+      }
+      if (pickedUp) {
         const pickedType = drop.type;
         this.removeDropMesh(drop);
         this.drops.splice(i, 1);

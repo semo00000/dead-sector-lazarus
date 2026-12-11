@@ -29,6 +29,9 @@ export class AudioEngine implements IAudioEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbSend: GainNode | null = null;
+  private reverbLow: GainNode | null = null;
+  private reverbMed: GainNode | null = null;
+  private reverbHigh: GainNode | null = null;
 
   private whiteNoise: AudioBuffer | null = null;
   private pinkNoise: AudioBuffer | null = null;
@@ -619,20 +622,25 @@ export class AudioEngine implements IAudioEngine {
       return;
     }
 
-    if (kind === 'brute' || kind === 'panzer_soldat' || kind === 'tesla_abomination') {
-      // Deep resonant armored juggernaut / boss roar (with electric buzz for Tesla Abomination)
-      const dur = kind === 'brute' ? 0.72 : 0.82;
+    if (
+      kind === 'brute' ||
+      kind === 'panzer_soldat' ||
+      kind === 'tesla_abomination' ||
+      kind === 'lazarus_warden'
+    ) {
+      // Deep resonant armored juggernaut / raid boss roar
+      const dur = kind === 'lazarus_warden' ? 1.05 : kind === 'brute' ? 0.72 : 0.82;
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
       osc1.type = 'sawtooth';
-      osc2.type = kind === 'tesla_abomination' ? 'square' : 'sawtooth';
-      if (kind === 'tesla_abomination') {
-        this.noiseBurst(t, 0.14, 'highpass', 3200, 1.8, 0.22, this.crackNoise, 0.18);
+      osc2.type = kind === 'tesla_abomination' || kind === 'lazarus_warden' ? 'square' : 'sawtooth';
+      if (kind === 'tesla_abomination' || kind === 'lazarus_warden') {
+        this.noiseBurst(t, 0.18, 'highpass', 3200, 1.8, 0.24, this.crackNoise, 0.18);
       }
-      osc1.frequency.setValueAtTime(62, t);
-      osc1.frequency.exponentialRampToValueAtTime(40, t + dur);
-      osc2.frequency.setValueAtTime(65.5, t);
-      osc2.frequency.exponentialRampToValueAtTime(38.5, t + dur);
+      osc1.frequency.setValueAtTime(kind === 'lazarus_warden' ? 48 : 62, t);
+      osc1.frequency.exponentialRampToValueAtTime(kind === 'lazarus_warden' ? 28 : 40, t + dur);
+      osc2.frequency.setValueAtTime(kind === 'lazarus_warden' ? 51.5 : 65.5, t);
+      osc2.frequency.exponentialRampToValueAtTime(kind === 'lazarus_warden' ? 29.5 : 38.5, t + dur);
 
       const shaper = this.createShaper(true);
       const formant = ctx.createBiquadFilter();
@@ -1254,9 +1262,45 @@ export class AudioEngine implements IAudioEngine {
         this.ambientGain.gain.setTargetAtTime(1.0, now, 0.35);
       }
     } else if (this.ambientGain) {
-      const now = this.ctx.currentTime;
-      this.ambientGain.gain.cancelScheduledValues(now);
-      this.ambientGain.gain.setTargetAtTime(0, now, 0.2);
+      this.stopAmbientNodes();
+    }
+  }
+
+  public dispose(): void {
+    this.stopAmbientNodes();
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+    this.sfxBus = null;
+    this.compressor = null;
+    this.masterGain = null;
+    this.reverbNode = null;
+    this.reverbSend = null;
+    this.reverbLow = null;
+    this.reverbMed = null;
+    this.reverbHigh = null;
+  }
+
+  private stopAmbientNodes(): void {
+    for (const node of this.ambientNodes) {
+      try {
+        if ('stop' in node && typeof (node as OscillatorNode).stop === 'function') {
+          (node as OscillatorNode).stop();
+        }
+        node.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }
+    this.ambientNodes = [];
+    if (this.ambientGain) {
+      try {
+        this.ambientGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.ambientGain = null;
     }
   }
 
@@ -1290,13 +1334,25 @@ export class AudioEngine implements IAudioEngine {
       this.compressor.connect(this.masterGain);
       this.masterGain.connect(ctx.destination);
 
-      // Procedural dark concrete bunker reverb
+      // Procedural dark concrete bunker reverb + 3 fixed shared send sub-busses (zero per-shot GainNode leaks!)
       this.reverbSend = ctx.createGain();
       this.reverbSend.gain.value = 0.34;
       this.reverbNode = ctx.createConvolver();
       this.reverbNode.buffer = this.buildBunkerImpulse(ctx, 1.15);
       this.reverbSend.connect(this.reverbNode);
       this.reverbNode.connect(this.compressor);
+
+      this.reverbLow = ctx.createGain();
+      this.reverbLow.gain.value = 0.14;
+      this.reverbLow.connect(this.reverbSend);
+
+      this.reverbMed = ctx.createGain();
+      this.reverbMed.gain.value = 0.28;
+      this.reverbMed.connect(this.reverbSend);
+
+      this.reverbHigh = ctx.createGain();
+      this.reverbHigh.gain.value = 0.52;
+      this.reverbHigh.connect(this.reverbSend);
 
       // Reusable noise buffers
       this.whiteNoise = this.buildWhiteNoise(ctx, 2.0);
@@ -1389,11 +1445,12 @@ export class AudioEngine implements IAudioEngine {
   private connectToBus(node: AudioNode, reverbAmount = 0): void {
     if (!this.sfxBus) return;
     node.connect(this.sfxBus);
-    if (reverbAmount > 0 && this.reverbSend && this.ctx) {
-      const send = this.ctx.createGain();
-      send.gain.value = reverbAmount;
-      node.connect(send);
-      send.connect(this.reverbSend);
+    if (reverbAmount > 0) {
+      const bus =
+        reverbAmount >= 0.4 ? this.reverbHigh : reverbAmount >= 0.2 ? this.reverbMed : this.reverbLow;
+      if (bus) {
+        node.connect(bus);
+      }
     }
   }
 

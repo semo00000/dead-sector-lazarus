@@ -135,6 +135,20 @@ export class PlayerController {
   private hurtTilt = 0;
   private dynamicFovOffset = 0;
 
+  /** Dynamic move speed multiplier (e.g. 1.3x during Aether Shroud cloak in coop_3ai) */
+  public speedMultiplier = 1.0;
+
+  public applyKnockback(fromPos: THREE.Vector3, force: number): void {
+    if (force <= 0 || this.state.isDowned) return;
+    const dx = this.state.position.x - fromPos.x;
+    const dz = this.state.position.z - fromPos.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-4) {
+      this.state.velocity.x += (dx / len) * force;
+      this.state.velocity.z += (dz / len) * force;
+    }
+  }
+
   // Bound event handlers for clean dispose()
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
@@ -290,6 +304,10 @@ export class PlayerController {
   private prevAiKnife = false;
   private prevAiGrenade = false;
   private prevAiSwitch = false;
+  private prevAiJump = false;
+  private prevAiCrouchSlide = false;
+  private prevAiSprint = false;
+  private prevAiMonkeyBomb = false;
   private aiInteractPulseTimer = 0;
 
   update(
@@ -328,6 +346,10 @@ export class PlayerController {
       this.prevAiKnife = false;
       this.prevAiGrenade = false;
       this.prevAiSwitch = false;
+      this.prevAiJump = false;
+      this.prevAiCrouchSlide = false;
+      this.prevAiSprint = false;
+      this.prevAiMonkeyBomb = false;
       this.aiInteractPulseTimer = 0;
       return {
         wantsFire: false,
@@ -480,8 +502,17 @@ export class PlayerController {
       ? aiOverride.sprint
       : this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
     const ctrlHeld = aiOverride
-      ? false
+      ? aiOverride.crouchSlide
       : this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
+
+    // Feed full human movement actions (Jump, Crouch/Tactical Sprint-Slide, Slide-Cancel) for AI
+    const crouchPress = aiOverride
+      ? aiOverride.crouchSlide && !this.prevAiCrouchSlide
+      : this.queuedCrouchPress;
+    const sprintPress = aiOverride
+      ? aiOverride.sprint && !this.prevAiSprint
+      : this.queuedSprintPress;
+    const jumpPress = aiOverride ? aiOverride.jump && !this.prevAiJump : this.queuedJump;
 
     const sinY = Math.sin(this.state.yaw);
     const cosY = Math.cos(this.state.yaw);
@@ -493,10 +524,9 @@ export class PlayerController {
     let slideJustStarted = false;
     let slideCanceledIntoSprint = false;
 
-    // Check Tactical Sprint-Slide initiation BEFORE normal crouch/sprint transitions
+    // Check Tactical Sprint-Slide initiation BEFORE normal crouch/sprint transitions (Human & AI identical!)
     if (
-      !aiOverride &&
-      this.queuedCrouchPress &&
+      crouchPress &&
       !this.state.isSliding &&
       this.state.isSprinting &&
       this.state.isGrounded &&
@@ -539,7 +569,7 @@ export class PlayerController {
       const slideElapsed = SLIDE_DURATION - this.state.slideTimer;
 
       // Slide-Cancel #1: Space mid-slide cancels into momentum-preserving jump (only if headroom!)
-      if (this.queuedJump) {
+      if (jumpPress) {
         this.queuedJump = false;
         if (
           this.state.isGrounded &&
@@ -556,7 +586,7 @@ export class PlayerController {
         }
       } else if (
         // Slide-Cancel #2: Pressing Shift again after 0.22s pops smoothly back into sprint if headroom allows
-        this.queuedSprintPress &&
+        sprintPress &&
         slideElapsed >= SLIDE_CANCEL_SPRINT_MIN_ELAPSED &&
         !this.state.isDowned &&
         !this.sprintExhausted &&
@@ -599,8 +629,8 @@ export class PlayerController {
         this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - safeDt);
       }
     } else {
-      // Crouch check (C toggle or Ctrl hold); jump or sprint breaks toggle crouch
-      const wantsCrouch = !aiOverride && !this.state.isDowned && (ctrlHeld || this.crouchToggled);
+      // Crouch check (C toggle / Ctrl hold / AI crouchSlide hold); jump or sprint breaks toggle crouch
+      const wantsCrouch = !this.state.isDowned && (ctrlHeld || (!aiOverride && this.crouchToggled));
       if (wantsCrouch) {
         this.state.isCrouching = true;
       } else if (this.state.isCrouching) {
@@ -661,8 +691,9 @@ export class PlayerController {
 
     if (this.state.isSliding) {
       // Exponential velocity decay from SLIDE_INITIAL_SPEED down to crouch speed (~3.1 m/s)
-      const initSpeed = hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED;
-      const endSpeed = BASE_WALK_SPEED * CROUCH_SPEED_MULT * weaponMoveMult * (hasStaminUp ? 1.18 : 1.0);
+      const initSpeed = (hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED) * this.speedMultiplier;
+      const endSpeed =
+        BASE_WALK_SPEED * CROUCH_SPEED_MULT * weaponMoveMult * (hasStaminUp ? 1.18 : 1.0) * this.speedMultiplier;
       const progress = clamp(1 - this.state.slideTimer / SLIDE_DURATION, 0, 1);
       const decayK = 2.8;
       const expFloor = Math.exp(-decayK);
@@ -678,7 +709,7 @@ export class PlayerController {
       this.state.velocity.x = (steerX / steerLen) * slideSpeed;
       this.state.velocity.z = (steerZ / steerLen) * slideSpeed;
     } else {
-      let maxSpeed = BASE_WALK_SPEED * weaponMoveMult;
+      let maxSpeed = BASE_WALK_SPEED * weaponMoveMult * this.speedMultiplier;
       if (hasStaminUp) maxSpeed *= 1.18;
       if (this.state.isDowned) {
         maxSpeed = DOWNED_SPEED;
@@ -708,8 +739,8 @@ export class PlayerController {
         this.state.velocity.z = 0;
       }
 
-      // Jump
-      if (this.queuedJump) {
+      // Jump (Human Space OR AI Jump output)
+      if (jumpPress) {
         this.queuedJump = false;
         if (this.state.isGrounded && !this.state.isDowned) {
           if (this.state.isCrouching) {
@@ -791,12 +822,17 @@ export class PlayerController {
       const aiGrenadeStart = aiOverride.grenade && !this.prevAiGrenade;
       const aiGrenadeRelease = !aiOverride.grenade && this.prevAiGrenade;
       const aiSwitchJust = aiOverride.switchWeapon && !this.prevAiSwitch;
+      const aiMonkeyJust = aiOverride.monkeyBomb && !this.prevAiMonkeyBomb;
 
       this.prevAiFire = aiOverride.fire;
       this.prevAiInteract = aiOverride.interact;
       this.prevAiKnife = aiOverride.knife;
       this.prevAiGrenade = aiOverride.grenade;
       this.prevAiSwitch = aiOverride.switchWeapon;
+      this.prevAiJump = aiOverride.jump;
+      this.prevAiCrouchSlide = aiOverride.crouchSlide;
+      this.prevAiSprint = aiOverride.sprint;
+      this.prevAiMonkeyBomb = aiOverride.monkeyBomb;
 
       frame = {
         wantsFire: aiOverride.fire,
@@ -807,8 +843,8 @@ export class PlayerController {
         interactHeld: aiOverride.interact && !this.state.isDowned,
         wantsGrenadeHold: aiGrenadeStart && !this.state.isDowned,
         grenadeReleased: aiGrenadeRelease && !this.state.isDowned,
-        wantsMonkeyBomb: false,
-        slideJustStarted: false,
+        wantsMonkeyBomb: aiMonkeyJust && !this.state.isDowned,
+        slideJustStarted,
         switchSlot: null,
         scrollDir: aiSwitchJust ? 1 : 0,
         wantsPause,
@@ -820,6 +856,10 @@ export class PlayerController {
       this.prevAiKnife = false;
       this.prevAiGrenade = false;
       this.prevAiSwitch = false;
+      this.prevAiJump = false;
+      this.prevAiCrouchSlide = false;
+      this.prevAiSprint = false;
+      this.prevAiMonkeyBomb = false;
 
       const interactHeld = this.keysDown.has('KeyF') || this.keysDown.has('KeyE');
       const wantsGrenadeHold =
@@ -1006,7 +1046,8 @@ export class PlayerController {
     damage: number,
     fromPos?: THREE.Vector3,
     difficultyOrExplosive?: DifficultyMode | boolean,
-    isExplosiveArg = false
+    isExplosiveArg = false,
+    allowSquadDowned = false
   ): {
     applied: boolean;
     hitApplied: boolean;
@@ -1015,6 +1056,7 @@ export class PlayerController {
     gameOver: boolean;
     armorHit: boolean;
     armorBroken: boolean;
+    usedQuickRevive?: boolean;
   } {
     let isExplosive = isExplosiveArg;
     if (typeof difficultyOrExplosive === 'string') {
@@ -1118,16 +1160,31 @@ export class PlayerController {
           gameOver: false,
           armorHit,
           armorBroken,
+          usedQuickRevive: true,
         };
       }
 
       this.state.isDowned = true;
+      this.state.reviveTimer = 0;
       this.state.isSprinting = false;
       this.state.isSliding = false;
       this.state.slideTimer = 0;
       this.state.isAds = false;
       this.state.cookingGrenade = false;
+      this.state.grenadeCookTime = 0;
       this.adsToggled = false;
+      if (allowSquadDowned) {
+        return {
+          applied: true,
+          hitApplied: true,
+          downed: true,
+          dead: false,
+          gameOver: false,
+          armorHit,
+          armorBroken,
+          usedQuickRevive: false,
+        };
+      }
       return {
         applied: true,
         hitApplied: true,
@@ -1136,6 +1193,7 @@ export class PlayerController {
         gameOver: true,
         armorHit,
         armorBroken,
+        usedQuickRevive: false,
       };
     }
 
@@ -1337,7 +1395,6 @@ export class PlayerController {
         this.queuedReload = true;
         break;
       case 'KeyV':
-      case 'KeyQ':
         this.queuedKnife = true;
         break;
       case 'KeyF':

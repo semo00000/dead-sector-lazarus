@@ -4,9 +4,12 @@ import {
   MYSTERY_BOX_POOL,
   WEAPONS,
   createWeaponInstance,
+  getAmmoCacheCost,
+  getPapNextCost,
   getWeaponDamage,
   getWeaponMagSize,
   getWeaponMaxReserve,
+  getWeaponPapTier,
   getWeaponPenetration,
   getWeaponRpm,
   getWeaponSplash,
@@ -26,11 +29,18 @@ import type {
   ZoneId,
 } from '../types';
 import type { NeuralNet } from './NeuralNet';
-import { AI_PITCH_DAMPING, decodeOutputsToControl, extractSensors } from './Sensors';
+import {
+  AI_PITCH_DAMPING,
+  decodeOutputsToControl,
+  extractSensors,
+  getWeaponPower,
+} from './Sensors';
 import {
   AI_DECISION_DT,
   NN_INPUT_SIZE,
   type AgentRunMetrics,
+  type SensorActivePrompt,
+  type SensorPromptKind,
   type SensorWorldSnapshot,
 } from './types';
 
@@ -174,6 +184,19 @@ const CAND_MYSTERY_ROLL = 6;
 const CAND_MYSTERY_CLAIM = 7;
 const CAND_PAP_UPGRADE = 8;
 const CAND_PAP_CLAIM = 9;
+const CAND_ARMOR_BENCH = 10;
+const CAND_AMMO_CACHE = 11;
+
+const CROUCH_HEIGHT = 1.2;
+const SLIDE_HEIGHT = 1.05;
+const GRAVITY = -17.0;
+const JUMP_VELOCITY = 5.85;
+const SLIDE_INITIAL_SPEED = 10.6;
+const SLIDE_INITIAL_SPEED_STAMINUP = 11.8;
+const SLIDE_DURATION = 0.68;
+const SLIDE_COOLDOWN = 0.85;
+const SLIDE_STAMINA_COST = 18;
+const CROUCH_SPEED_MULT = 0.6;
 
 // ============================================================================
 // Pure Map Geometry & Packed Flat-Array Door-State Cache (16 states max)
@@ -741,6 +764,7 @@ class HeadlessSimRunner {
   private py = 0;
   private pz = 12;
   private pvx = 0;
+  private pvy = 0;
   private pvz = 0;
   private prevTickPx = 0;
   private prevTickPz = 12;
@@ -753,11 +777,22 @@ class HeadlessSimRunner {
 
   private hp = 100;
   private maxHp = 100;
+  private armor = 0;
+  private readonly maxArmor = 150;
+  private hitGraceTimer = 0;
   private stamina = 100;
   private maxStamina = 100;
   private sprintExhausted = false;
   private sprintRegenDelay = 0;
   private isSprinting = false;
+  private isCrouching = false;
+  private isSliding = false;
+  private isGrounded = true;
+  private slideTimer = 0;
+  private slideCooldown = 0;
+  private slideDirX = 0;
+  private slideDirZ = -1;
+  private phdBlastTriggered = false;
   private isAds = false;
   private isDowned = false;
   private reviveTimer = 0;
@@ -769,9 +804,18 @@ class HeadlessSimRunner {
   private totalPointsEarned = 500;
   private grenades = 2;
   private readonly maxGrenades = 4;
+  private monkeyBombs = 0;
+  private readonly maxMonkeyBombs = 2;
+  private monkeyActiveTimer = 0;
+  private monkeyX = 0;
+  private monkeyZ = 0;
   private cookingGrenade = false;
   private grenadeCookTime = 0;
   private grenadeCooldown = 0;
+  private prevJump = false;
+  private prevCrouchSlide = false;
+  private prevSprint = false;
+  private prevMonkey = false;
 
   private readonly ownedPerks = new Set<PerkId>();
   private readonly uniquePerksAcquired = new Set<PerkId>();
@@ -881,11 +925,19 @@ class HeadlessSimRunner {
   // Pre-allocated scratch buffers (ZERO per-tick allocations!)
   private readonly sensorBuf = new Float32Array(NN_INPUT_SIZE);
   private readonly snapZombiePool: SensorWorldSnapshot['zombies'] = [];
-  private readonly snapInteractPool: SensorWorldSnapshot['interactables'] = [];
+  private readonly snapDoorPool: SensorWorldSnapshot['borderDoors'] = [];
+  private readonly snapStationPool: SensorWorldSnapshot['availableStations'] = [];
   private readonly snapPowerUpPool: SensorWorldSnapshot['powerUps'] = [];
   private readonly snapZombies: SensorWorldSnapshot['zombies'] = [];
-  private readonly snapInteractables: SensorWorldSnapshot['interactables'] = [];
+  private readonly snapBorderDoors: SensorWorldSnapshot['borderDoors'] = [];
+  private readonly snapAvailableStations: SensorWorldSnapshot['availableStations'] = [];
   private readonly snapPowerUps: SensorWorldSnapshot['powerUps'] = [];
+  private readonly activePromptScratch: SensorActivePrompt = {
+    kind: 'none',
+    canAfford: false,
+    cost: 0,
+    weaponDelta: 0,
+  };
   private readonly rayHitScratch: RayHitEntry[] = [];
   private lastRayHitX = 0;
   private lastRayHitY = 0;
@@ -906,16 +958,14 @@ class HeadlessSimRunner {
         alive: true,
         isCrawler: false,
         isHellhound: false,
+        isBoss: false,
       });
     }
+    for (let i = 0; i < 8; i++) {
+      this.snapDoorPool.push({ x: 0, z: 0, cost: 0, doorIndex: 0 });
+    }
     for (let i = 0; i < 32; i++) {
-      this.snapInteractPool.push({
-        x: 0,
-        z: 0,
-        cost: 0,
-        priority: 0,
-        canUseNow: true,
-      });
+      this.snapStationPool.push({ x: 0, z: 0, cost: 0, kind: 'perk' });
     }
     for (let i = 0; i < 16; i++) {
       this.snapPowerUpPool.push({
@@ -936,6 +986,9 @@ class HeadlessSimRunner {
       doorMask: 0,
       hp: 100,
       maxHp: 100,
+      armor: 0,
+      maxArmor: 150,
+      hitGraceActive: false,
       stamina: 100,
       maxStamina: 100,
       points: 500,
@@ -946,18 +999,31 @@ class HeadlessSimRunner {
       isReloading: false,
       grenades: 2,
       maxGrenades: 4,
+      monkeyBombs: 0,
+      maxMonkeyBombs: 2,
+      isSliding: false,
+      isCrouching: false,
+      isGrounded: true,
+      slideReady: true,
       hasJuggernog: false,
+      hasPhdSlider: false,
       powerOn: false,
+      round: 1,
+      bossActive: false,
+      monkeyActive: false,
+      claimReady: false,
       activeWeaponId: 'm1911',
       activeWeaponUpgraded: false,
+      activeWeaponPapTier: 0,
       altWeaponHasAmmo: false,
       unlockedZones: this.doorCache.unlockedZones,
       ownedPerks: this.ownedPerks,
       weapons: this.weapons,
       zombies: this.snapZombies,
-      interactables: this.snapInteractables,
+      borderDoors: this.snapBorderDoors,
+      availableStations: this.snapAvailableStations,
+      activePrompt: this.activePromptScratch,
       powerUps: this.snapPowerUps,
-      promptAffordable: false,
     };
   }
 
@@ -975,6 +1041,7 @@ class HeadlessSimRunner {
     this.py = MAP_DATA.playerSpawn.y;
     this.pz = MAP_DATA.playerSpawn.z;
     this.pvx = 0;
+    this.pvy = 0;
     this.pvz = 0;
     this.prevTickPx = this.px;
     this.prevTickPz = this.pz;
@@ -987,11 +1054,21 @@ class HeadlessSimRunner {
 
     this.hp = 100;
     this.maxHp = 100;
+    this.armor = 0;
+    this.hitGraceTimer = 0;
     this.stamina = 100;
     this.maxStamina = 100;
     this.sprintExhausted = false;
     this.sprintRegenDelay = 0;
     this.isSprinting = false;
+    this.isCrouching = false;
+    this.isSliding = false;
+    this.isGrounded = true;
+    this.slideTimer = 0;
+    this.slideCooldown = 0;
+    this.slideDirX = -Math.sin(this.yaw);
+    this.slideDirZ = -Math.cos(this.yaw);
+    this.phdBlastTriggered = false;
     this.isAds = false;
     this.isDowned = false;
     this.reviveTimer = 0;
@@ -1002,9 +1079,15 @@ class HeadlessSimRunner {
     this.points = 500;
     this.totalPointsEarned = 500;
     this.grenades = 2;
+    this.monkeyBombs = 0;
+    this.monkeyActiveTimer = 0;
     this.cookingGrenade = false;
     this.grenadeCookTime = 0;
     this.grenadeCooldown = 0;
+    this.prevJump = false;
+    this.prevCrouchSlide = false;
+    this.prevSprint = false;
+    this.prevMonkey = false;
 
     this.ownedPerks.clear();
     this.uniquePerksAcquired.clear();
@@ -1221,8 +1304,15 @@ class HeadlessSimRunner {
   }
 
   private applyPlayerHit(amount: number): void {
-    if (amount <= 0 || this.isDowned) return;
-    this.hp = Math.max(0, this.hp - amount);
+    if (amount <= 0 || this.isDowned || this.hitGraceTimer > 0) return;
+    this.hitGraceTimer = 0.28;
+    let hpDmg = amount;
+    if (this.armor > 0) {
+      const absorb = Math.min(this.armor, amount * 0.6);
+      this.armor = Math.max(0, this.armor - absorb);
+      hpDmg = Math.max(0, amount - absorb);
+    }
+    this.hp = Math.max(0, this.hp - hpDmg);
     this.damageCooldown = 0;
     if (this.hp <= 0) {
       if (this.ownedPerks.has('quick_revive') && this.quickReviveUses < 3) {
@@ -1231,6 +1321,8 @@ class HeadlessSimRunner {
         this.isDowned = true;
         this.reviveTimer = 0;
         this.isSprinting = false;
+        this.isSliding = false;
+        this.isCrouching = false;
         this.isAds = false;
         this.cookingGrenade = false;
         this.grenadeCookTime = 0;
@@ -1763,177 +1855,237 @@ class HeadlessSimRunner {
         );
       } else if (this.powerOn && this.papState === 'idle') {
         const aw = this.weapons[this.activeWeaponIndex];
-        const afford = !!aw && !aw.upgraded && pts >= pap.cost;
+        const nextCost = aw ? getPapNextCost(aw) : null;
+        const afford = !!aw && nextCost !== null && pts >= nextCost;
         this.testInteractCand(
           px, eyeY, pz, fwdX, fwdY, fwdZ,
           pap.x, 1.3, pap.z, INTERACT_REACH + 0.25, 0.1, CAND_PAP_UPGRADE, 0, afford
         );
       }
     }
-  }
 
-  private pushTacticalObj(
-    count: number,
-    x: number,
-    z: number,
-    cost: number,
-    priority: number,
-    zone?: ZoneId,
-    doorIndex?: number
-  ): number {
-    if (count >= this.snapInteractPool.length) return count;
-    const item = this.snapInteractPool[count];
-    item.x = x;
-    item.z = z;
-    item.cost = cost;
-    item.priority = priority;
-    item.canUseNow = true;
-    item.zone = zone;
-    item.doorIndex = doorIndex;
-    this.snapInteractables[count] = item;
-    return count + 1;
-  }
-
-  private populateTacticalInteractables(): void {
-    let count = 0;
-
-    const unlocked = this.doorCache.unlockedZones;
-    let bestWeaponTier = 0;
-    for (let i = 0; i < this.weapons.length; i++) {
-      const w = this.weapons[i];
-      const t = WEAPON_TIER[w.id] + (w.upgraded ? 2.5 : 0);
-      if (t > bestWeaponTier) bestWeaponTier = t;
-    }
-    const activeW = this.weapons[this.activeWeaponIndex];
-
-    // 1. Power Switch
-    if (!this.powerOn && unlocked.has(MAP_DATA.powerSwitch.zone)) {
-      count = this.pushTacticalObj(
-        count,
-        MAP_DATA.powerSwitch.x,
-        MAP_DATA.powerSwitch.z,
-        0,
-        1.0,
-        MAP_DATA.powerSwitch.zone
-      );
-    }
-
-    // 2. Pack-a-Punch
-    if (this.powerOn && unlocked.has(MAP_DATA.packAPunch.zone)) {
-      if (this.papState === 'ready' && this.papWeapon) {
-        count = this.pushTacticalObj(
-          count,
-          MAP_DATA.packAPunch.x,
-          MAP_DATA.packAPunch.z,
-          0,
-          0.99,
-          MAP_DATA.packAPunch.zone
-        );
-      } else if (this.papState === 'idle' && activeW && !activeW.upgraded) {
-        count = this.pushTacticalObj(
-          count,
-          MAP_DATA.packAPunch.x,
-          MAP_DATA.packAPunch.z,
-          MAP_DATA.packAPunch.cost,
-          0.95,
-          MAP_DATA.packAPunch.zone
+    // 8. Armor & Tactical Benches
+    const benches = MAP_DATA.armorBenches ?? [];
+    for (let i = 0; i < benches.length; i++) {
+      const b = benches[i];
+      if (b.zone !== curZone) continue;
+      if (this.armor < this.maxArmor || this.monkeyBombs < this.maxMonkeyBombs) {
+        this.testInteractCand(
+          px, eyeY, pz, fwdX, fwdY, fwdZ,
+          b.x, 1.15, b.z, INTERACT_REACH, 0, CAND_ARMOR_BENCH, i, pts >= 1000
         );
       }
     }
 
-    // 3. Perk Machines
-    const pms = MAP_DATA.perkMachines;
-    for (let i = 0; i < pms.length; i++) {
-      const pm = pms[i];
-      if (!unlocked.has(pm.zone) || this.ownedPerks.has(pm.id)) continue;
-      const perk = PERKS[pm.id];
-      if (perk.requiresPower && !this.powerOn) continue;
-      if (pm.id === 'quick_revive' && this.quickReviveUses >= (perk.maxUsesSolo ?? 3)) continue;
-      const prio =
-        pm.id === 'juggernog'
-          ? 0.96
-          : pm.id === 'speed_cola'
-            ? 0.82
-            : pm.id === 'double_tap'
-              ? 0.80
-              : 0.68;
-      count = this.pushTacticalObj(count, pm.x, pm.z, perk.cost, prio, pm.zone);
+    // 9. Ammo Cache Crates
+    const caches = MAP_DATA.ammoCaches ?? [];
+    const awNow = this.weapons[this.activeWeaponIndex];
+    for (let i = 0; i < caches.length; i++) {
+      const c = caches[i];
+      if (c.zone !== curZone || !awNow) continue;
+      const maxRes = getWeaponMaxReserve(awNow);
+      if (awNow.reserveAmmo < maxRes) {
+        const cost = getAmmoCacheCost(awNow);
+        this.testInteractCand(
+          px, eyeY, pz, fwdX, fwdY, fwdZ,
+          c.x, 0.85, c.z, INTERACT_REACH, 0, CAND_AMMO_CACHE, i, pts >= cost
+        );
+      }
     }
+  }
 
-    // 4. Doors
+  private populateUnbiasedWorldSensors(): void {
+    const unlocked = this.doorCache.unlockedZones;
+    const activeW = this.weapons[this.activeWeaponIndex] ?? this.weapons[0];
+    const activePapTier = getWeaponPapTier(activeW);
+    const activePower = getWeaponPower(activeW.id, activePapTier);
+    const maxSlots = this.ownedPerks.has('mule_kick') ? 3 : 2;
+    const hasEmptySlot = this.weapons.length < maxSlots;
+
+    // 1. Unbiased border doors
+    let dCount = 0;
     const doors = MAP_DATA.doors;
     for (let i = 0; i < doors.length; i++) {
       if ((this.doorMask & (1 << i)) !== 0) continue;
       const d = doors[i];
-      const aOpen = unlocked.has(d.connects[0]);
-      const bOpen = unlocked.has(d.connects[1]);
-      if (aOpen === bOpen) continue;
-      const prio = !this.powerOn ? 0.85 : 0.55;
-      count = this.pushTacticalObj(
-        count,
-        d.x,
-        d.z,
-        d.cost,
-        prio,
-        aOpen ? d.connects[0] : d.connects[1],
-        i
-      );
-    }
-
-    // 5. Wall-Buys
-    const wbs = MAP_DATA.wallBuys;
-    for (let i = 0; i < wbs.length; i++) {
-      const wb = wbs[i];
-      if (!unlocked.has(wb.zone)) continue;
-      const owned = this.findOwnedWeapon(wb.weaponId);
-      if (!owned) {
-        const tier = WEAPON_TIER[wb.weaponId];
-        if (tier > bestWeaponTier || this.weapons.length < 2) {
-          const prio = bestWeaponTier < 1 ? 0.82 : tier > bestWeaponTier ? 0.78 : 0.45;
-          count = this.pushTacticalObj(count, wb.x, wb.z, wb.cost, prio, wb.zone);
-        }
-      } else {
-        const maxRes = getWeaponMaxReserve(owned);
-        if (maxRes > 0 && owned.reserveAmmo < maxRes * 0.45) {
-          const ammoCost = owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
-          count = this.pushTacticalObj(count, wb.x, wb.z, ammoCost, 0.55, wb.zone);
+      if (
+        unlocked.has(d.connects[0]) ||
+        unlocked.has(d.connects[1]) ||
+        this.currentZone === d.connects[0] ||
+        this.currentZone === d.connects[1]
+      ) {
+        if (dCount < this.snapDoorPool.length) {
+          const item = this.snapDoorPool[dCount];
+          item.x = d.x;
+          item.z = d.z;
+          item.cost = d.cost;
+          item.doorIndex = i;
+          this.snapBorderDoors[dCount] = item;
+          dCount++;
         }
       }
     }
+    this.snapBorderDoors.length = dCount;
 
-    // 6. Mystery Box
+    // 2. Unbiased available stations (purely geometric, zero priority weights!)
+    let sCount = 0;
+    const pushStation = (x: number, z: number, cost: number, kind: SensorPromptKind) => {
+      if (sCount >= this.snapStationPool.length) return;
+      const item = this.snapStationPool[sCount];
+      item.x = x;
+      item.z = z;
+      item.cost = cost;
+      item.kind = kind;
+      this.snapAvailableStations[sCount] = item;
+      sCount++;
+    };
+    const isReachable = (z: ZoneId) => unlocked.has(z) || this.currentZone === z;
+
+    if (!this.powerOn && isReachable(MAP_DATA.powerSwitch.zone)) {
+      pushStation(MAP_DATA.powerSwitch.x, MAP_DATA.powerSwitch.z, 0, 'power');
+    }
+    if (this.powerOn && isReachable(MAP_DATA.packAPunch.zone)) {
+      const nextCost = getPapNextCost(activeW);
+      if (this.papState === 'ready' && this.papWeapon) {
+        pushStation(MAP_DATA.packAPunch.x, MAP_DATA.packAPunch.z, 0, 'pap');
+      } else if (this.papState === 'idle' && nextCost !== null) {
+        pushStation(MAP_DATA.packAPunch.x, MAP_DATA.packAPunch.z, nextCost, 'pap');
+      }
+    }
+    for (let i = 0; i < MAP_DATA.perkMachines.length; i++) {
+      const pm = MAP_DATA.perkMachines[i];
+      if (!isReachable(pm.zone) || this.ownedPerks.has(pm.id)) continue;
+      const perk = PERKS[pm.id];
+      if (perk.requiresPower && !this.powerOn) continue;
+      if (pm.id === 'quick_revive' && this.quickReviveUses >= (perk.maxUsesSolo ?? 3)) continue;
+      pushStation(pm.x, pm.z, perk.cost, 'perk');
+    }
+    for (let i = 0; i < (MAP_DATA.armorBenches ?? []).length; i++) {
+      const b = MAP_DATA.armorBenches[i];
+      if (!isReachable(b.zone)) continue;
+      if (this.armor < this.maxArmor * 0.7 || this.monkeyBombs < this.maxMonkeyBombs) {
+        pushStation(b.x, b.z, 1000, 'armor_bench');
+      }
+    }
+    const maxRes = getWeaponMaxReserve(activeW);
+    if (activeW.reserveAmmo < maxRes * 0.45) {
+      for (let i = 0; i < (MAP_DATA.ammoCaches ?? []).length; i++) {
+        const c = MAP_DATA.ammoCaches[i];
+        if (!isReachable(c.zone)) continue;
+        pushStation(c.x, c.z, getAmmoCacheCost(activeW), 'ammo_refill');
+      }
+    }
+    for (let i = 0; i < MAP_DATA.wallBuys.length; i++) {
+      const wb = MAP_DATA.wallBuys[i];
+      if (!isReachable(wb.zone)) continue;
+      const owned = this.findOwnedWeapon(wb.weaponId);
+      if (owned) {
+        if (owned.reserveAmmo < getWeaponMaxReserve(owned) * 0.45) {
+          pushStation(wb.x, wb.z, owned.upgraded ? 4500 : Math.floor(wb.cost / 2), 'ammo_refill');
+        }
+      } else if (hasEmptySlot) {
+        pushStation(wb.x, wb.z, wb.cost, 'wallbuy_gun');
+      }
+    }
     const pads = MAP_DATA.mysteryBoxPads;
     for (let i = 0; i < pads.length; i++) {
       const pad = pads[i];
-      if (!unlocked.has(pad.zone)) continue;
+      if (!isReachable(pad.zone)) continue;
       const visible =
         this.fireSaleTimer > 0 || (this.boxState !== 'relocating' && i === this.boxActivePad);
       if (!visible) continue;
       if (this.boxState === 'ready' && i === this.boxRollingPad && this.boxRolledWeapon) {
-        count = this.pushTacticalObj(count, pad.x, pad.z, 0, 0.99, pad.zone);
-      } else if (this.boxState === 'idle' && bestWeaponTier < 4.5) {
-        const cost = this.fireSaleTimer > 0 ? FIRE_SALE_BOX_COST : MYSTERY_BOX_COST;
-        count = this.pushTacticalObj(
-          count,
-          pad.x,
-          pad.z,
-          cost,
-          this.fireSaleTimer > 0 ? 0.90 : 0.72,
-          pad.zone
-        );
+        pushStation(pad.x, pad.z, 0, 'mysterybox');
+      } else if (this.boxState === 'idle' && hasEmptySlot) {
+        pushStation(pad.x, pad.z, this.fireSaleTimer > 0 ? FIRE_SALE_BOX_COST : MYSTERY_BOX_COST, 'mysterybox');
       }
     }
+    this.snapAvailableStations.length = sCount;
 
-    // 7. Damaged Barriers
-    if (this.barrierRepairPointsThisRound < BARRIER_REPAIR_POINTS_CAP) {
-      for (let i = 0; i < this.barriers.length; i++) {
-        const b = this.barriers[i];
-        if (b.def.zone !== this.currentZone || b.planks >= b.maxPlanks) continue;
-        count = this.pushTacticalObj(count, b.def.x, b.def.z, 0, 0.15, b.def.zone);
+    // 3. Exact [F] Active Prompt metadata matching Bank 5
+    const pr = this.activePromptScratch;
+    pr.kind = 'none';
+    pr.canAfford = false;
+    pr.cost = 0;
+    pr.weaponDelta = 0;
+    switch (this.bestCandKind) {
+      case CAND_DOOR: {
+        const d = MAP_DATA.doors[this.bestCandIdx];
+        pr.kind = 'door';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost = d.cost;
+        break;
       }
+      case CAND_POWER: {
+        pr.kind = 'power';
+        pr.canAfford = true;
+        pr.cost = 0;
+        break;
+      }
+      case CAND_PERK: {
+        const pm = MAP_DATA.perkMachines[this.bestCandIdx];
+        pr.kind = 'perk';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost = PERKS[pm.id].cost;
+        break;
+      }
+      case CAND_PAP_CLAIM:
+      case CAND_PAP_UPGRADE: {
+        pr.kind = 'pap';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost = this.bestCandKind === CAND_PAP_CLAIM ? 0 : getPapNextCost(activeW) ?? 5000;
+        pr.weaponDelta = 0.15;
+        break;
+      }
+      case CAND_ARMOR_BENCH: {
+        pr.kind = 'armor_bench';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost = 1000;
+        break;
+      }
+      case CAND_AMMO_CACHE: {
+        pr.kind = 'ammo_refill';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost = getAmmoCacheCost(activeW);
+        break;
+      }
+      case CAND_WALLBUY: {
+        const wb = MAP_DATA.wallBuys[this.bestCandIdx];
+        const owned = this.findOwnedWeapon(wb.weaponId);
+        if (owned) {
+          pr.kind = 'ammo_refill';
+          pr.canAfford = this.bestCandAfford;
+          pr.cost = owned.upgraded ? 4500 : Math.floor(wb.cost / 2);
+        } else {
+          const wp = getWeaponPower(wb.weaponId, 0);
+          pr.kind = 'wallbuy_gun';
+          pr.canAfford = this.bestCandAfford;
+          pr.cost = wb.cost;
+          pr.weaponDelta = hasEmptySlot ? Math.max(0.35, wp) : clamp(wp - activePower, -1, 1);
+        }
+        break;
+      }
+      case CAND_MYSTERY_ROLL:
+      case CAND_MYSTERY_CLAIM: {
+        pr.kind = 'mysterybox';
+        pr.canAfford = this.bestCandAfford;
+        pr.cost =
+          this.bestCandKind === CAND_MYSTERY_CLAIM
+            ? 0
+            : this.fireSaleTimer > 0
+              ? FIRE_SALE_BOX_COST
+              : MYSTERY_BOX_COST;
+        if (this.bestCandKind === CAND_MYSTERY_CLAIM && this.boxRolledWeapon) {
+          const wp = getWeaponPower(this.boxRolledWeapon, 0);
+          pr.weaponDelta = hasEmptySlot ? Math.max(0.4, wp) : clamp(wp - activePower, -1, 1);
+        } else {
+          pr.weaponDelta = hasEmptySlot ? 0.45 : clamp(0.55 - activePower, -1, 1);
+        }
+        break;
+      }
+      default:
+        break;
     }
-
-    this.snapInteractables.length = count;
   }
 
   private raycastBullet(
@@ -2148,44 +2300,25 @@ class HeadlessSimRunner {
     return anyHit;
   }
 
-  private stepPlayerMovement(moveFwd: number, moveStrafe: number, wantsSprint: boolean, wantsAds: boolean, dt: number): void {
+  private stepPlayerMovement(
+    moveFwd: number,
+    moveStrafe: number,
+    wantsSprint: boolean,
+    wantsAds: boolean,
+    wantsJump: boolean,
+    wantsCrouchSlide: boolean,
+    dt: number
+  ): void {
     const hasStaminUp = this.ownedPerks.has('stamin_up');
-    const adsReq = !this.isDowned && wantsAds;
-    const canSprint =
-      !this.isDowned &&
-      !adsReq &&
-      wantsSprint &&
-      moveFwd > 0.15 &&
-      !this.sprintExhausted &&
-      this.stamina > 0;
+    this.hitGraceTimer = Math.max(0, this.hitGraceTimer - dt);
+    this.slideCooldown = Math.max(0, this.slideCooldown - dt);
 
-    this.isSprinting = canSprint;
-    if (this.isSprinting) {
-      this.isAds = false;
-      this.stamina = Math.max(0, this.stamina - 24 * dt);
-      this.sprintRegenDelay = 0.55;
-      if (this.stamina <= 0.01) {
-        this.sprintExhausted = true;
-        this.isSprinting = false;
-      }
-    } else {
-      this.isAds = adsReq;
-      if (this.sprintRegenDelay > 0) {
-        this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - dt);
-      } else {
-        this.stamina = Math.min(this.maxStamina, this.stamina + (hasStaminUp ? 36 : 26) * dt);
-        if (this.sprintExhausted && this.stamina >= 20) this.sprintExhausted = false;
-      }
-    }
-
-    this.adsLerp += ((this.isAds ? 1 : 0) - this.adsLerp) * Math.min(1, dt * 14);
-
-    const curW = this.weapons[this.activeWeaponIndex] ?? this.weapons[0];
-    let maxSpeed = BASE_WALK_SPEED * WEAPONS[curW.id].moveSpeedMult;
-    if (hasStaminUp) maxSpeed *= 1.18;
-    if (this.isDowned) maxSpeed = DOWNED_SPEED;
-    else if (this.isSprinting) maxSpeed *= SPRINT_SPEED_MULT;
-    else if (this.isAds) maxSpeed *= ADS_SPEED_MULT;
+    const crouchPress = wantsCrouchSlide && !this.prevCrouchSlide;
+    const jumpPress = wantsJump && !this.prevJump;
+    const sprintPress = wantsSprint && !this.prevSprint;
+    this.prevCrouchSlide = wantsCrouchSlide;
+    this.prevJump = wantsJump;
+    this.prevSprint = wantsSprint;
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -2194,25 +2327,196 @@ class HeadlessSimRunner {
     const rightX = cosY;
     const rightZ = -sinY;
 
-    let wishX = fwdX * moveFwd + rightX * moveStrafe;
-    let wishZ = fwdZ * moveFwd + rightZ * moveStrafe;
-    const wishLenSq = wishX * wishX + wishZ * wishZ;
-    const wishLen = wishLenSq > 0 ? Math.sqrt(wishLenSq) : 0;
-    const wishMag = wishLen < 1 ? wishLen : 1;
-    if (wishLen > 0.0001) {
-      const scale = (maxSpeed * wishMag) / wishLen;
-      wishX *= scale;
-      wishZ *= scale;
+    let slideJustStarted = false;
+    let slideCanceledIntoSprint = false;
+
+    // Tactical Sprint-Slide initiation
+    if (
+      crouchPress &&
+      !this.isSliding &&
+      this.isSprinting &&
+      this.isGrounded &&
+      !this.isDowned &&
+      this.slideCooldown <= 0 &&
+      this.stamina >= SLIDE_STAMINA_COST
+    ) {
+      const vLen = Math.hypot(this.pvx, this.pvz);
+      if (vLen > 0.25) {
+        this.slideDirX = this.pvx / vLen;
+        this.slideDirZ = this.pvz / vLen;
+      } else {
+        this.slideDirX = fwdX;
+        this.slideDirZ = fwdZ;
+      }
+      this.isSliding = true;
+      this.isCrouching = true;
+      this.isSprinting = false;
+      this.isAds = false;
+      this.slideTimer = SLIDE_DURATION;
+      this.phdBlastTriggered = false;
+      this.stamina = Math.max(0, this.stamina - SLIDE_STAMINA_COST);
+      this.sprintRegenDelay = 0.55;
+      if (this.stamina <= 0.01) this.sprintExhausted = true;
+      const initSpeed = hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED;
+      this.pvx = this.slideDirX * initSpeed;
+      this.pvz = this.slideDirZ * initSpeed;
+      slideJustStarted = true;
     }
 
-    const hasMove = wishLen > 0.05;
-    const blend = 1 - Math.exp(-(hasMove ? 18 : 15) * dt);
-    this.pvx += (wishX - this.pvx) * blend;
-    this.pvz += (wishZ - this.pvz) * blend;
-    if (!hasMove && this.pvx * this.pvx + this.pvz * this.pvz < 0.0004) {
-      this.pvx = 0;
-      this.pvz = 0;
+    if (this.isSliding && !slideJustStarted) {
+      const elapsed = SLIDE_DURATION - this.slideTimer;
+      if (jumpPress && this.isGrounded && !this.isDowned) {
+        this.isSliding = false;
+        this.slideTimer = 0;
+        this.slideCooldown = SLIDE_COOLDOWN;
+        this.isCrouching = false;
+        this.pvy = JUMP_VELOCITY;
+        this.isGrounded = false;
+      } else if (sprintPress && elapsed >= 0.22 && !this.isDowned && !this.sprintExhausted && this.stamina > 0) {
+        this.isSliding = false;
+        this.slideTimer = 0;
+        this.slideCooldown = SLIDE_COOLDOWN;
+        this.isCrouching = false;
+        this.isSprinting = true;
+        slideCanceledIntoSprint = true;
+      } else {
+        this.slideTimer = Math.max(0, this.slideTimer - dt);
+        if (this.slideTimer <= 0 || this.isDowned) {
+          this.isSliding = false;
+          this.slideTimer = 0;
+          this.slideCooldown = SLIDE_COOLDOWN;
+          this.isCrouching = wantsCrouchSlide;
+        }
+      }
     }
+
+    // PhD Slider explosive shockwave on slide impact
+    if (this.isSliding && this.ownedPerks.has('phd_slider') && !this.phdBlastTriggered) {
+      let hitNear = false;
+      for (let i = 0; i < this.zombies.length; i++) {
+        const z = this.zombies[i];
+        if (!z.alive) continue;
+        if (Math.hypot(z.x - this.px, z.z - this.pz) <= 1.65) {
+          hitNear = true;
+          break;
+        }
+      }
+      if (hitNear) {
+        this.phdBlastTriggered = true;
+        const dmg = 450 + this.round * 95;
+        for (let i = 0; i < this.zombies.length; i++) {
+          const z = this.zombies[i];
+          if (!z.alive) continue;
+          const dx = z.x - this.px;
+          const dz = z.z - this.pz;
+          const d = Math.hypot(dx, dz);
+          if (d <= 4.0) {
+            const nx = d > 1e-4 ? dx / d : 1;
+            const nz = d > 1e-4 ? dz / d : 0;
+            this.applyDamageToZombie(z, dmg, false, false, true, false, nx, nz, 14.5);
+          }
+        }
+      }
+    }
+
+    const adsReq = !this.isDowned && wantsAds;
+    if (!this.isSliding) {
+      this.isCrouching = !this.isDowned && wantsCrouchSlide;
+      const canSprint =
+        !this.isDowned &&
+        !adsReq &&
+        (wantsSprint || slideCanceledIntoSprint) &&
+        (moveFwd > 0.15 || slideCanceledIntoSprint) &&
+        !this.sprintExhausted &&
+        this.stamina > 0;
+      if (canSprint) {
+        this.isCrouching = false;
+        this.isSprinting = true;
+      } else {
+        this.isSprinting = false;
+      }
+      if (this.isSprinting) {
+        this.isAds = false;
+        this.stamina = Math.max(0, this.stamina - 24 * dt);
+        this.sprintRegenDelay = 0.55;
+        if (this.stamina <= 0.01) {
+          this.sprintExhausted = true;
+          this.isSprinting = false;
+        }
+      } else {
+        this.isAds = adsReq;
+        if (this.sprintRegenDelay > 0) {
+          this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - dt);
+        } else {
+          this.stamina = Math.min(this.maxStamina, this.stamina + (hasStaminUp ? 36 : 26) * dt);
+          if (this.sprintExhausted && this.stamina >= 20) this.sprintExhausted = false;
+        }
+      }
+    } else {
+      this.isCrouching = true;
+      this.isSprinting = false;
+      this.isAds = adsReq;
+      if (this.sprintRegenDelay > 0) this.sprintRegenDelay = Math.max(0, this.sprintRegenDelay - dt);
+    }
+
+    this.adsLerp += ((this.isAds ? 1 : 0) - this.adsLerp) * Math.min(1, dt * 14);
+
+    const curW = this.weapons[this.activeWeaponIndex] ?? this.weapons[0];
+    const wMult = WEAPONS[curW.id].moveSpeedMult;
+    let wishX = 0;
+    let wishZ = 0;
+
+    if (this.isSliding) {
+      const initSpeed = hasStaminUp ? SLIDE_INITIAL_SPEED_STAMINUP : SLIDE_INITIAL_SPEED;
+      const endSpeed = BASE_WALK_SPEED * CROUCH_SPEED_MULT * wMult * (hasStaminUp ? 1.18 : 1.0);
+      const progress = clamp(1 - this.slideTimer / SLIDE_DURATION, 0, 1);
+      const expFloor = Math.exp(-2.8);
+      const decayRatio = (Math.exp(-2.8 * progress) - expFloor) / (1 - expFloor);
+      const slideSpeed = endSpeed + (initSpeed - endSpeed) * decayRatio;
+      const steerX = this.slideDirX - this.slideDirZ * moveStrafe * 0.25;
+      const steerZ = this.slideDirZ + this.slideDirX * moveStrafe * 0.25;
+      const sLen = Math.hypot(steerX, steerZ) || 1;
+      this.pvx = (steerX / sLen) * slideSpeed;
+      this.pvz = (steerZ / sLen) * slideSpeed;
+      wishX = this.pvx;
+      wishZ = this.pvz;
+    } else {
+      let maxSpeed = BASE_WALK_SPEED * wMult;
+      if (hasStaminUp) maxSpeed *= 1.18;
+      if (this.isDowned) maxSpeed = DOWNED_SPEED;
+      else if (this.isSprinting) maxSpeed *= SPRINT_SPEED_MULT;
+      else if (this.isCrouching) maxSpeed *= CROUCH_SPEED_MULT;
+      else if (this.isAds) maxSpeed *= ADS_SPEED_MULT;
+
+      wishX = fwdX * moveFwd + rightX * moveStrafe;
+      wishZ = fwdZ * moveFwd + rightZ * moveStrafe;
+      const wishLenSq = wishX * wishX + wishZ * wishZ;
+      const wishLen = wishLenSq > 0 ? Math.sqrt(wishLenSq) : 0;
+      const wishMag = wishLen < 1 ? wishLen : 1;
+      if (wishLen > 0.0001) {
+        const scale = (maxSpeed * wishMag) / wishLen;
+        wishX *= scale;
+        wishZ *= scale;
+      }
+
+      const hasMove = wishLen > 0.05;
+      const resp = this.isGrounded ? (hasMove ? 18 : 15) : 5.5;
+      const blend = 1 - Math.exp(-resp * dt);
+      this.pvx += (wishX - this.pvx) * blend;
+      this.pvz += (wishZ - this.pvz) * blend;
+      if (!hasMove && this.pvx * this.pvx + this.pvz * this.pvz < 0.0004) {
+        this.pvx = 0;
+        this.pvz = 0;
+      }
+
+      if (jumpPress && this.isGrounded && !this.isDowned) {
+        this.isCrouching = false;
+        this.pvy = JUMP_VELOCITY;
+        this.isGrounded = false;
+      }
+    }
+
+    this.pvy += GRAVITY * dt;
 
     const prevPx = this.px;
     const prevPz = this.pz;
@@ -2226,8 +2530,9 @@ class HeadlessSimRunner {
     const maxZ = wp.maxZ;
     const r = PLAYER_RADIUS;
     const eps = 0.001;
+    const playerHeight = this.isSliding ? SLIDE_HEIGHT : this.isCrouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
     const vMinY = this.py + 0.08;
-    const vMaxY = this.py + STANDING_HEIGHT - 0.04;
+    const vMaxY = this.py + playerHeight - 0.04;
 
     let px = this.px;
     let pz = this.pz;
@@ -2255,6 +2560,29 @@ class HeadlessSimRunner {
         if (vMaxY <= minY[i] || vMinY >= maxY[i]) continue;
         pz = dzMove > 0 ? minZ[i] - r - eps : maxZ[i] + r + eps;
         this.pvz = 0;
+      }
+    }
+
+    const prevPy = this.py;
+    this.py += this.pvy * dt;
+    this.isGrounded = false;
+    if (this.py <= 0) {
+      this.py = 0;
+      this.pvy = 0;
+      this.isGrounded = true;
+    }
+    for (let i = 0; i < count; i++) {
+      if (px + r <= minX[i] + 0.01 || px - r >= maxX[i] - 0.01) continue;
+      if (pz + r <= minZ[i] + 0.01 || pz - r >= maxZ[i] - 0.01) continue;
+      if (this.py + playerHeight > minY[i] && this.py < maxY[i]) {
+        if (this.pvy <= 0 && prevPy >= maxY[i] - 0.15) {
+          this.py = maxY[i];
+          this.pvy = 0;
+          this.isGrounded = true;
+        } else if (this.pvy > 0 && prevPy + playerHeight <= minY[i] + 0.15) {
+          this.py = minY[i] - playerHeight;
+          this.pvy = 0;
+        }
       }
     }
 
@@ -2893,6 +3221,30 @@ class HeadlessSimRunner {
         this.powerOn = true;
         break;
       }
+      case CAND_ARMOR_BENCH: {
+        if (this.points >= 1000) {
+          if (this.armor < this.maxArmor) {
+            this.points -= 1000;
+            this.armor = this.maxArmor;
+          } else if (this.monkeyBombs < this.maxMonkeyBombs) {
+            this.points -= 1000;
+            this.monkeyBombs = this.maxMonkeyBombs;
+          }
+        }
+        break;
+      }
+      case CAND_AMMO_CACHE: {
+        const aw = this.weapons[this.activeWeaponIndex];
+        if (aw) {
+          const cost = getAmmoCacheCost(aw);
+          if (this.points >= cost) {
+            this.points -= cost;
+            aw.reserveAmmo = getWeaponMaxReserve(aw);
+            aw.ammoInMag = getWeaponMagSize(aw);
+          }
+        }
+        break;
+      }
       case CAND_MYSTERY_ROLL: {
         if (this.boxState === 'idle') {
           const isFS = this.fireSaleTimer > 0;
@@ -3420,7 +3772,7 @@ class HeadlessSimRunner {
 
       // 1. Update prompt & fill zero-GC SensorWorldSnapshot
       this.updateBestInteractable();
-      this.populateTacticalInteractables();
+      this.populateUnbiasedWorldSensors();
 
       let zCount = 0;
       const zs = this.zombies;
@@ -3472,11 +3824,22 @@ class HeadlessSimRunner {
       this.snapPowerUps.length = pCount;
 
       const curW = this.weapons[this.activeWeaponIndex] ?? this.weapons[0];
+      const curPapTier = getWeaponPapTier(curW);
       let altHasAmmo = false;
+      let altId: WeaponId | undefined;
+      let altPap = 0;
+      let bestAltPwr = -1;
       for (let i = 0; i < this.weapons.length; i++) {
-        if (i !== this.activeWeaponIndex && this.weapons[i].ammoInMag + this.weapons[i].reserveAmmo > 0) {
+        const w = this.weapons[i];
+        if (i !== this.activeWeaponIndex && w.ammoInMag + w.reserveAmmo > 0) {
           altHasAmmo = true;
-          break;
+          const t = getWeaponPapTier(w);
+          const pwr = getWeaponPower(w.id, t);
+          if (pwr > bestAltPwr) {
+            bestAltPwr = pwr;
+            altId = w.id;
+            altPap = t;
+          }
         }
       }
       snap.playerX = this.px;
@@ -3490,6 +3853,9 @@ class HeadlessSimRunner {
       snap.doorMask = this.doorMask;
       snap.hp = this.hp;
       snap.maxHp = this.maxHp;
+      snap.armor = this.armor;
+      snap.maxArmor = this.maxArmor;
+      snap.hitGraceActive = this.hitGraceTimer > 0;
       snap.stamina = this.stamina;
       snap.maxStamina = this.maxStamina;
       snap.points = this.points;
@@ -3500,40 +3866,41 @@ class HeadlessSimRunner {
       snap.isReloading = this.isReloading;
       snap.grenades = this.grenades;
       snap.maxGrenades = this.maxGrenades;
+      snap.monkeyBombs = this.monkeyBombs;
+      snap.maxMonkeyBombs = this.maxMonkeyBombs;
+      snap.isSliding = this.isSliding;
+      snap.isCrouching = this.isCrouching;
+      snap.isGrounded = this.isGrounded;
+      snap.slideReady = this.slideCooldown <= 0 && this.stamina >= SLIDE_STAMINA_COST;
       snap.hasJuggernog = this.ownedPerks.has('juggernog');
+      snap.hasPhdSlider = this.ownedPerks.has('phd_slider');
       snap.powerOn = this.powerOn;
+      snap.round = this.round;
+      snap.bossActive = false;
+      snap.monkeyActive = this.monkeyActiveTimer > 0;
+      snap.claimReady = this.papState === 'ready' || this.boxState === 'ready';
       snap.activeWeaponId = curW.id;
       snap.activeWeaponUpgraded = curW.upgraded;
+      snap.activeWeaponPapTier = curPapTier;
       snap.altWeaponHasAmmo = altHasAmmo;
+      snap.altWeaponId = altId;
+      snap.altWeaponPapTier = altPap;
       snap.unlockedZones = this.doorCache.unlockedZones;
-      snap.promptAffordable = this.bestCandKind !== CAND_NONE && this.bestCandAfford;
 
-      // 2. PURE NEURAL DECISION
+      // 2. PURE NEURAL DECISION (neutralize absent Bank 7-8 squad sensors in solo sim)
       extractSensors(snap, this.doorCache.walkColliders, this.sensorBuf);
+      net.neutralizeSquadSensors(this.sensorBuf);
       const nnOut = net.forward(this.sensorBuf);
       const control = decodeOutputsToControl(nnOut);
       this.prevCmdMag = Math.hypot(control.moveForward, control.moveStrafe);
 
-      // Accumulate dense shaping telemetry directly from extracted sensors
+      // Accumulate telemetry directly from extracted sensors
       if (!this.isDowned) {
         if (this.snapZombies.length > 0) {
           this.threatTicks++;
-          this.aimAlignSum += this.sensorBuf[36]; // HeadAlign (0..1)
-          const cosToZ = this.sensorBuf[14]; // Near Z Fwd (-1..1)
+          this.aimAlignSum += this.sensorBuf[68]; // HeadAlign (0..1)
+          const cosToZ = this.sensorBuf[22]; // Near Z Fwd (-1..1)
           if (cosToZ > 0) this.threatFacingSum += cosToZ;
-        }
-        // When an affordable objective exists, track smooth movement/facing progress toward it
-        if (this.sensorBuf[59] >= 0.5 && this.sensorBuf[60] >= 0.5) {
-          this.objApproachTicks++;
-          const objRight = this.sensorBuf[57];
-          const objFwd = this.sensorBuf[58];
-          const mvMag = Math.sqrt(
-            control.moveForward * control.moveForward + control.moveStrafe * control.moveStrafe
-          );
-          if (mvMag > 0.15) {
-            const alignMove = (control.moveStrafe * objRight + control.moveForward * objFwd) / mvMag;
-            if (alignMove > 0) this.objApproachSum += alignMove;
-          }
         }
       }
 
@@ -3578,12 +3945,39 @@ class HeadlessSimRunner {
         this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.48 * dt);
       }
 
-      // 5. Step physics, weapons, interactables, zombies & power-ups
+      // 5. Step physics, weapons, monkey bombs, interactables, zombies & power-ups
+      if (control.monkeyBomb && !this.prevMonkey && !this.isDowned && this.monkeyBombs > 0 && this.monkeyActiveTimer <= 0) {
+        this.monkeyBombs--;
+        this.monkeyActiveTimer = 5.5;
+        this.monkeyX = this.px - Math.sin(this.yaw) * 4.5;
+        this.monkeyZ = this.pz - Math.cos(this.yaw) * 4.5;
+      }
+      this.prevMonkey = control.monkeyBomb;
+      if (this.monkeyActiveTimer > 0) {
+        this.monkeyActiveTimer -= dt;
+        if (this.monkeyActiveTimer <= 0) {
+          this.monkeyActiveTimer = 0;
+          for (let i = 0; i < zs.length; i++) {
+            const z = zs[i];
+            if (!z.alive) continue;
+            const dx = z.x - this.monkeyX;
+            const dz = z.z - this.monkeyZ;
+            const d = Math.hypot(dx, dz);
+            if (d <= 7.0) {
+              const nx = d > 1e-4 ? dx / d : 1;
+              const nz = d > 1e-4 ? dz / d : 0;
+              this.applyDamageToZombie(z, 3500, false, false, true, true, nx, nz, 14.0);
+            }
+          }
+        }
+      }
       this.stepPlayerMovement(
         clamp(control.moveForward, -1, 1),
         clamp(control.moveStrafe, -1, 1),
         control.sprint,
         control.ads,
+        control.jump,
+        control.crouchSlide,
         dt
       );
       this.stepWeaponsAndGrenades(

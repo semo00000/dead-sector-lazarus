@@ -1,26 +1,29 @@
 import type { AABB, PowerUpType, WeaponId } from '../types';
-import { routeToTarget, type RoutedWaypointResult } from './bunkerNavGraph';
 import {
   NN_INPUT_SIZE,
   type AIControlOutput,
   type DiscoveredTacticId,
+  type SensorPromptKind,
   type SensorWorldSnapshot,
 } from './types';
 
-// Player eye offset matching PlayerController.ts STANDING_EYE (1.65m above feet Y)
+// Player eye offsets matching PlayerController.ts & env_cuda_squad.py 1:1
 export const PLAYER_EYE_OFFSET = 1.65;
+export const PLAYER_CROUCH_EYE_OFFSET = 1.05;
+export const PLAYER_SLIDE_EYE_OFFSET = 0.82;
+export const PLAYER_DOWNED_EYE_OFFSET = 0.55;
 
 // Sensor normalization ranges (meters / counts / m/s)
 const LIDAR_MAX_RANGE = 14.0;
+const ZGAP_MAX_RANGE = 10.0;
 const NEAR_ZOMBIE_MAX_RANGE = 24.0;
 const HEAD_ALIGN_MAX_RANGE = 22.0;
-const THREAT_REPULSION_MAX_RANGE = 14.0;
 const CLOSE_ZOMBIE_RADIUS_SQ = 4.0 * 4.0;
 const MID_ZOMBIE_RADIUS_SQ = 9.0 * 9.0;
-const OBJ_MAX_RANGE = 32.0;
+const BEACON_MAX_RANGE = 28.0;
 const DROP_MAX_RANGE = 24.0;
-const POINTS_LOG_DENOM = Math.log1p(10000 / 250); // ln(41)
-const MAX_PLAYER_VEL_NORM = 8.0;
+const POINTS_LOG_DENOM = Math.log1p(25000 / 250); // ln(101) covers PaP Tier III (25,000 pts)
+const MAX_PLAYER_VEL_NORM = 12.0; // covers 11.8 m/s Stamin-Up tactical slides
 const MAX_PITCH_NORM = 0.85;
 const MAX_ZOMBIE_SPEED_NORM = 6.0;
 const MAX_CLOSING_VEL_NORM = 8.0;
@@ -40,7 +43,7 @@ for (let k = 0; k < LIDAR_RAY_COUNT; k++) {
   LIDAR_SIN[k] = Math.sin(ang);
 }
 
-// Weapon power quality scale [0..1] (base; +0.25 if Pack-a-Punched, clamped to 1.0)
+// Base weapon quality scale [0..1] (combined with PaP Tier via getWeaponPower)
 export const WEAPON_QUALITY_BASE: Record<WeaponId, number> = {
   m1911: 0.05,
   olympia: 0.25,
@@ -60,10 +63,24 @@ export const WEAPON_QUALITY_BASE: Record<WeaponId, number> = {
   wunderwaffe: 0.96,
 };
 
-// Zero-GC scratch buffers for Top-3 zombie selection & objective routing
+/**
+ * Monotonic, non-saturating weapon power score in [0..1] covering Tier 0..III & Wonder Weapons.
+ * Matched 1:1 with `gpu_trainer/env_cuda.py`.
+ */
+export function getWeaponPower(id: WeaponId, papTier: number): number {
+  const base = WEAPON_QUALITY_BASE[id] ?? 0.3;
+  const tier = papTier < 0 ? 0 : papTier > 3 ? 3 : papTier;
+  return clamp01(base * 0.7 + tier * 0.1);
+}
+
+// Zero-GC scratch buffers for Top-3 zombie selection & 12-sector gap radar
 const TOP3_IDX = new Int32Array(3);
 const TOP3_D2 = new Float64Array(3);
-const ROUTE_SCRATCH: RoutedWaypointResult = { wpX: 0, wpZ: 0, routedDist: 0 };
+const ZGAP_SCRATCH = new Float32Array(12);
+
+const TWO_PI = Math.PI * 2.0;
+const SECTOR_HALF = Math.PI / 12.0;
+const INV_SECTOR_STEP = 6.0 / Math.PI;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -75,7 +92,7 @@ function clamp01(v: number): number {
 
 /**
  * Fast 2D XZ slab raycast assuming (ndx, ndz) is already a unit direction vector.
- * Skips floor/low-trim (maxY < 0.4) and high headers/lintels (minY > 2.0).
+ * Height-aware: skips floor/low obstacles below `minY` and high headers above `maxY`.
  */
 function raycastColliders2DUnit(
   ox: number,
@@ -83,7 +100,9 @@ function raycastColliders2DUnit(
   ndx: number,
   ndz: number,
   maxDist: number,
-  colliders: AABB[]
+  colliders: AABB[],
+  minY = 0.4,
+  maxY = 1.9
 ): number {
   const hasDx = Math.abs(ndx) > 1e-8;
   const hasDz = Math.abs(ndz) > 1e-8;
@@ -94,7 +113,7 @@ function raycastColliders2DUnit(
 
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    if (c.maxY < 0.4 || c.minY > 2.0) continue;
+    if (c.maxY <= minY || c.minY >= maxY) continue;
 
     let tmin = 0.0;
     let tmax = closestT;
@@ -140,8 +159,6 @@ function raycastColliders2DUnit(
 /**
  * Full 3D eye-to-head line-of-sight check against bullet-blocking colliders.
  * Matches `gpu_trainer/env_cuda.py` `_has_head_los_3d()` 1:1.
- * Allows shooting over 0.8m window sills and 1.0m sandbags while rejecting solid walls,
- * pillars, machines, and closed blast doors.
  */
 export function hasHeadLineOfSight3D(
   ox: number,
@@ -171,9 +188,23 @@ export function hasHeadLineOfSight3D(
   const invDy = hasDy ? 1.0 / ndy : 0.0;
   const invDz = hasDz ? 1.0 / ndz : 0.0;
 
+  const segMinX = ox < tx ? ox : tx;
+  const segMaxX = ox > tx ? ox : tx;
+  const segMinZ = oz < tz ? oz : tz;
+  const segMaxZ = oz > tz ? oz : tz;
+
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    if (c.blocksBullets === false || c.maxY < 0.4) continue;
+    if (
+      c.blocksBullets === false ||
+      c.maxY < 0.4 ||
+      c.maxX < segMinX ||
+      c.minX > segMaxX ||
+      c.maxZ < segMinZ ||
+      c.minZ > segMaxZ
+    ) {
+      continue;
+    }
 
     let tmin = 0.0;
     let tmax = checkDist;
@@ -232,8 +263,9 @@ export function hasHeadLineOfSight3D(
 }
 
 /**
- * Single-pass 12-ray egocentric Lidar sweep (every 30°, 6 antipodal ray pairs).
- * Zero heap allocations; bit-identical to `env_cuda.py` `_cast_lidar_12()`.
+ * Single-pass height-aware 12-ray egocentric Lidar sweep (every 30°, 6 antipodal ray pairs).
+ * Automatically sees through 1.45m crouch/slide maintenance vents when crouched/sliding,
+ * and over 0.96m sandbags while airborne! Bit-identical to `env_cuda.py` `_cast_lidar_12()`.
  */
 function castLidar12(
   ox: number,
@@ -243,11 +275,12 @@ function castLidar12(
   rightX: number,
   rightZ: number,
   maxDist: number,
+  lidarMinY: number,
+  lidarMaxY: number,
   colliders: AABB[],
   out: Float32Array,
   outOffset: number
 ): void {
-  // 6 antipodal pairs: k in 0..5 represents +dir (ray k) and -dir (ray k+6)
   const dx0 = fwdX * LIDAR_COS[0] + rightX * LIDAR_SIN[0];
   const dz0 = fwdZ * LIDAR_COS[0] + rightZ * LIDAR_SIN[0];
   const dx1 = fwdX * LIDAR_COS[1] + rightX * LIDAR_SIN[1];
@@ -294,7 +327,7 @@ function castLidar12(
 
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    if (c.maxY < 0.4 || c.minY > 2.0) continue;
+    if (c.maxY <= lidarMinY || c.minY >= lidarMaxY) continue;
     const minX = c.minX;
     const maxX = c.maxX;
     if (maxX < boundMinX || minX > boundMaxX) continue;
@@ -579,7 +612,6 @@ function castLidar12(
 
 /**
  * Fast 2D XZ slab raycast against world AABB colliders.
- * Returns normalized hit distance `dist / maxDist` in [0, 1].
  */
 export function raycastColliders2D(
   ox: number,
@@ -592,58 +624,16 @@ export function raycastColliders2D(
   if (maxDist <= 0) return 1.0;
   const len = Math.sqrt(dx * dx + dz * dz);
   if (len < 1e-8) return 1.0;
-
   const ndx = Math.abs(len - 1.0) > 1e-4 ? dx / len : dx;
   const ndz = Math.abs(len - 1.0) > 1e-4 ? dz / len : dz;
   return raycastColliders2DUnit(ox, oz, ndx, ndz, maxDist, colliders);
 }
 
 /**
- * Selects the highest-value tactical interactable from a SensorWorldSnapshot.
- * Matched 1:1 with `gpu_trainer/env_cuda.py`.
- */
-function findBestInteractableIndex(snap: SensorWorldSnapshot): number {
-  const interactables = snap.interactables;
-  const len = interactables.length;
-  if (len === 0) return -1;
-
-  const px = snap.playerX;
-  const pz = snap.playerZ;
-  const pts = snap.points;
-
-  let bestIdx = -1;
-  let bestScore = 0;
-
-  for (let i = 0; i < len; i++) {
-    const obj = interactables[i];
-    if (obj.priority <= 0) continue;
-
-    const dx = obj.x - px;
-    const dz = obj.z - pz;
-    const dist = Math.sqrt(dx * dx + dz * dz);
-    const affordable = pts >= obj.cost;
-
-    let score = obj.priority / (1.0 + dist * 0.08);
-    if (affordable) score *= 1.65;
-    if (obj.canUseNow) {
-      score *= 1.35;
-      if (affordable && dist <= 3.15) {
-        score *= 2.0;
-      }
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestIdx = i;
-    }
-  }
-
-  return bestIdx;
-}
-
-/**
- * Extracts the 64-element egocentric sensory feature vector shared 1:1 between
- * `GameEngine.ts`, `HeadlessSim.ts`, and `gpu_trainer/env_cuda.py`.
+ * Extracts the 168-element egocentric sensory feature vector shared 1:1 between
+ * `GameEngine.ts`, `SquadManager.ts`, `HeadlessSim.ts`, and `gpu_trainer/env_cuda_squad.py`.
+ * Zero heuristic objective router: the neural network sees raw space, exact [F] prompt,
+ * 360-deg zombie gaps, height-aware Lidar, bunker GPS, shared squad telemetry, and raid objectives.
  */
 export function extractSensors(
   snap: SensorWorldSnapshot,
@@ -652,10 +642,16 @@ export function extractSensors(
 ): Float32Array {
   const s = out && out.length >= NN_INPUT_SIZE ? out : new Float32Array(NN_INPUT_SIZE);
 
-  // Egocentric player basis (PlayerController.ts convention)
   const px = snap.playerX;
   const pz = snap.playerZ;
-  const eyeY = snap.playerY + PLAYER_EYE_OFFSET;
+  const eyeOffset = snap.isDowned
+    ? PLAYER_DOWNED_EYE_OFFSET
+    : snap.isSliding
+      ? PLAYER_SLIDE_EYE_OFFSET
+      : snap.isCrouching
+        ? PLAYER_CROUCH_EYE_OFFSET
+        : PLAYER_EYE_OFFSET;
+  const eyeY = snap.playerY + eyeOffset;
 
   const sinY = Math.sin(snap.playerYaw);
   const cosY = Math.cos(snap.playerYaw);
@@ -670,27 +666,36 @@ export function extractSensors(
   const lookZ = fwdZ * cosP;
 
   // -------------------------------------------------------------------------
-  // Bank 0 (0..11): Self vitals, weapon resources & kinesthetics
+  // Bank 0 (0..19): Self vitals, armor, stance, resources & kinesthetics
   // -------------------------------------------------------------------------
   s[0] = snap.maxHp > 0 ? clamp01(snap.hp / snap.maxHp) : 0;
-  s[1] = snap.hasJuggernog ? 1 : 0;
-  s[2] = snap.maxStamina > 0 ? clamp01(snap.stamina / snap.maxStamina) : 0;
-  s[3] = snap.magSize > 0 ? clamp01(snap.magAmmo / snap.magSize) : 0;
-  s[4] = snap.maxReserve > 0 ? clamp01(snap.reserveAmmo / snap.maxReserve) : 0;
-  s[5] = snap.isReloading ? 1 : 0;
-  s[6] = snap.maxGrenades > 0 ? clamp01(snap.grenades / snap.maxGrenades) : 0;
-  s[7] = clamp01(Math.log1p(Math.max(0, snap.points) / 250) / POINTS_LOG_DENOM);
+  s[1] = snap.maxArmor > 0 ? clamp01(snap.armor / snap.maxArmor) : 0;
+  s[2] = snap.hitGraceActive ? 1.0 : 0.0;
+  s[3] = snap.maxStamina > 0 ? clamp01(snap.stamina / snap.maxStamina) : 0;
+  s[4] = snap.magSize > 0 ? clamp01(snap.magAmmo / snap.magSize) : 0;
+  s[5] = snap.maxReserve > 0 ? clamp01(snap.reserveAmmo / snap.maxReserve) : 0;
+  s[6] = snap.isReloading ? 1.0 : 0.0;
+  s[7] = snap.maxGrenades > 0 ? clamp01(snap.grenades / snap.maxGrenades) : 0;
+  s[8] = snap.maxMonkeyBombs > 0 ? clamp01(snap.monkeyBombs / snap.maxMonkeyBombs) : 0;
+  s[9] = clamp01(Math.log1p(Math.max(0, snap.points) / 250) / POINTS_LOG_DENOM);
 
   const velRight = snap.playerVx * rightX + snap.playerVz * rightZ;
   const velFwd = snap.playerVx * fwdX + snap.playerVz * fwdZ;
-  s[8] = clamp(velRight / MAX_PLAYER_VEL_NORM, -1, 1);
-  s[9] = clamp(velFwd / MAX_PLAYER_VEL_NORM, -1, 1);
-  s[10] = clamp(snap.playerPitch / MAX_PITCH_NORM, -1, 1);
-  s[11] = clamp01(snap.stuckLevel);
+  s[10] = clamp(velRight / MAX_PLAYER_VEL_NORM, -1, 1);
+  s[11] = clamp(velFwd / MAX_PLAYER_VEL_NORM, -1, 1);
+  s[12] = clamp(snap.playerPitch / MAX_PITCH_NORM, -1, 1);
+  s[13] = clamp01(snap.stuckLevel);
+  s[14] = snap.isSliding ? 1.0 : 0.0;
+  s[15] = snap.isCrouching ? 1.0 : 0.0;
+  s[16] = snap.isGrounded ? 1.0 : 0.0;
+  s[17] = snap.slideReady ? 1.0 : 0.0;
+  s[18] = snap.hasJuggernog ? 1.0 : 0.0;
+  s[19] = snap.hasPhdSlider ? 1.0 : 0.0;
 
   // -------------------------------------------------------------------------
-  // Bank 1 (12..35): Top-3 nearest living zombies x 8 features
-  // + Bank 2 (36..43): Horde context & combat state
+  // Bank 1 (20..43): Top-3 nearest living zombies x 8 features
+  // + Bank 3 (56..67): 360-deg 12-sector Zombie-Gap / Threat-Density Radar
+  // + Bank 4 (68..70): Head Align, Close Z, Mid Z
   // -------------------------------------------------------------------------
   const zombies = snap.zombies;
   TOP3_IDX[0] = -1;
@@ -699,14 +704,12 @@ export function extractSensors(
   TOP3_D2[0] = Infinity;
   TOP3_D2[1] = Infinity;
   TOP3_D2[2] = Infinity;
+  ZGAP_SCRATCH.fill(0);
 
   let closeCount = 0;
   let midCount = 0;
-  let repulseRight = 0;
-  let repulseFwd = 0;
   let bestHeadAlign = 0;
-
-  const repulsionMaxSq = THREAT_REPULSION_MAX_RANGE * THREAT_REPULSION_MAX_RANGE;
+  const zgapMaxSq = ZGAP_MAX_RANGE * ZGAP_MAX_RANGE;
 
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
@@ -737,25 +740,25 @@ export function extractSensors(
     if (distSq <= CLOSE_ZOMBIE_RADIUS_SQ) closeCount++;
     if (distSq <= MID_ZOMBIE_RADIUS_SQ) midCount++;
 
-    const horizDist = Math.sqrt(distSq);
-
-    if (distSq <= repulsionMaxSq) {
-      const invDist = horizDist > 1e-4 ? 1.0 / horizDist : 0.0;
-      const localRight = (dx * rightX + dz * rightZ) * invDist;
-      const localFwd = (dx * fwdX + dz * fwdZ) * invDist;
-      const weight = 1.0 / (distSq + 0.6);
-      repulseRight -= localRight * weight;
-      repulseFwd -= localFwd * weight;
+    // 360-deg 12-sector Zombie-Gap Radar (aligned 1:1 with 12 Lidar rays!)
+    if (distSq <= zgapMaxSq) {
+      const horizDist = Math.sqrt(distSq);
+      const localRight = dx * rightX + dz * rightZ;
+      const localFwd = dx * fwdX + dz * fwdZ;
+      let ang = Math.atan2(localRight, localFwd);
+      if (ang < 0) ang += TWO_PI;
+      const sector = Math.floor((ang + SECTOR_HALF) * INV_SECTOR_STEP) % 12;
+      const proximity = 1.0 - horizDist / ZGAP_MAX_RANGE;
+      ZGAP_SCRATCH[sector] += proximity * Math.sqrt(proximity);
     }
 
     // 3D camera ray alignment against zombie head (strict 3D wall-occluded LOS!)
-    if (horizDist <= HEAD_ALIGN_MAX_RANGE) {
+    if (distSq <= HEAD_ALIGN_MAX_RANGE * HEAD_ALIGN_MAX_RANGE) {
       const dy = z.headY - eyeY;
       const dist3DSq = distSq + dy * dy;
-      const dist3D = Math.sqrt(dist3DSq);
-      if (dist3D > 1e-4) {
+      if (dist3DSq > 1e-8) {
         const proj = dx * lookX + dy * lookY + dz * lookZ;
-        if (proj > 0 && proj / dist3D > 0.25) {
+        if (proj > 0 && proj * proj > 0.0625 * dist3DSq) {
           const perpSq = Math.max(0.0, dist3DSq - proj * proj);
           const sigma = 0.34 + z.bodyRadius * 0.22;
           const align = Math.exp(-perpSq / (sigma * sigma));
@@ -769,9 +772,9 @@ export function extractSensors(
     }
   }
 
-  // Populate Top-3 zombie slots (12..35)
+  // Populate Bank 1: Top-3 zombie slots (20..43)
   for (let k = 0; k < 3; k++) {
-    const base = 12 + k * 8;
+    const base = 20 + k * 8;
     const zIdx = TOP3_IDX[k];
     if (zIdx >= 0) {
       const z = zombies[zIdx];
@@ -782,17 +785,12 @@ export function extractSensors(
       const localRight = clamp((dx * rightX + dz * rightZ) * invDist, -1, 1);
       const localFwd = clamp((dx * fwdX + dz * fwdZ) * invDist, -1, 1);
 
-      // Signed yaw error matching PlayerController turnYawRate sign (+ = turn left, - = turn right)
       const yawErr = Math.atan2(-localRight, localFwd) / Math.PI;
-
-      // Signed head pitch error matching aimPitchRate sign (+ = look up, - = look down)
       const targetPitch = Math.atan2(z.headY - eyeY, Math.max(horizDist, 0.25));
       const pitchErr = clamp(targetPitch - snap.playerPitch, -1, 1);
-
       const los = hasHeadLineOfSight3D(px, eyeY, pz, z.x, z.headY, z.z, colliders) ? 1.0 : 0.0;
       const spdNorm = clamp01(z.speed / MAX_ZOMBIE_SPEED_NORM);
 
-      // Positive closing velocity = distance shrinking rapidly (danger)
       const relVx = z.vx - snap.playerVx;
       const relVz = z.vz - snap.playerVz;
       const closing =
@@ -820,84 +818,89 @@ export function extractSensors(
     }
   }
 
-  // Bank 2 (36..43): Horde context & progression state
-  s[36] = clamp01(bestHeadAlign);
-  s[37] = clamp01(closeCount / 5.0);
-  s[38] = clamp01(midCount / 10.0);
-
-  const repulseMag = Math.sqrt(repulseRight * repulseRight + repulseFwd * repulseFwd);
-  if (repulseMag > 1e-6) {
-    const repulseScale = Math.tanh(repulseMag * 1.4) / repulseMag;
-    s[39] = clamp(repulseRight * repulseScale, -1, 1);
-    s[40] = clamp(repulseFwd * repulseScale, -1, 1);
-  } else {
-    s[39] = 0.0;
-    s[40] = 0.0;
-  }
-
-  s[41] = snap.powerOn ? 1.0 : 0.0;
-  const wBase = WEAPON_QUALITY_BASE[snap.activeWeaponId] ?? 0.3;
-  s[42] = clamp01(wBase + (snap.activeWeaponUpgraded ? 0.25 : 0.0));
-  s[43] = snap.altWeaponHasAmmo ? 1.0 : 0.0;
+  // -------------------------------------------------------------------------
+  // Bank 2 (44..55): Height-aware 12-ray egocentric Wall Lidar (every 30°)
+  // -------------------------------------------------------------------------
+  const lidarMinY = snap.playerY + 0.4;
+  const lidarMaxY = snap.playerY + (snap.isSliding ? 1.08 : snap.isCrouching ? 1.25 : 1.9);
+  castLidar12(
+    px,
+    pz,
+    fwdX,
+    fwdZ,
+    rightX,
+    rightZ,
+    LIDAR_MAX_RANGE,
+    lidarMinY,
+    lidarMaxY,
+    colliders,
+    s,
+    44
+  );
 
   // -------------------------------------------------------------------------
-  // Bank 3 (44..55): 12-ray egocentric Lidar (every 30° clockwise from Forward)
+  // Bank 3 (56..67): 360-deg 12-sector Zombie-Gap / Threat-Density Radar
   // -------------------------------------------------------------------------
-  castLidar12(px, pz, fwdX, fwdZ, rightX, rightZ, LIDAR_MAX_RANGE, colliders, s, 44);
-
-  // -------------------------------------------------------------------------
-  // Bank 4 (56..60): Path-routed objective bearing via Bunker Nav Graph
-  // -------------------------------------------------------------------------
-  const bestObjIdx = findBestInteractableIndex(snap);
-  if (bestObjIdx >= 0) {
-    const obj = snap.interactables[bestObjIdx];
-    const routed = routeToTarget(
-      px,
-      pz,
-      obj.x,
-      obj.z,
-      snap.doorMask,
-      obj.zone,
-      obj.doorIndex,
-      ROUTE_SCRATCH
-    );
-    const wdx = routed.wpX - px;
-    const wdz = routed.wpZ - pz;
-    const wpDist = Math.sqrt(wdx * wdx + wdz * wdz);
-    const invWp = wpDist > 1e-4 ? 1.0 / wpDist : 0.0;
-
-    const directDist = Math.hypot(obj.x - px, obj.z - pz);
-
-    s[56] = clamp01(routed.routedDist / OBJ_MAX_RANGE);
-    s[57] = clamp((wdx * rightX + wdz * rightZ) * invWp, -1, 1);
-    s[58] = clamp((wdx * fwdX + wdz * fwdZ) * invWp, -1, 1);
-
-    const affordable = snap.points >= obj.cost;
-    const reach = obj.doorIndex !== undefined ? 3.15 : 2.85;
-    if (snap.promptAffordable || (obj.canUseNow && affordable && directDist <= reach)) {
-      s[59] = 1.0;
-    } else if (affordable) {
-      s[59] = 0.5;
-    } else {
-      s[59] = 0.0;
-    }
-    s[60] = clamp01(obj.priority);
-  } else {
-    s[56] = 1.0;
-    s[57] = 0.0;
-    s[58] = 0.0;
-    s[59] = snap.promptAffordable ? 1.0 : 0.0;
-    s[60] = 0.0;
+  for (let k = 0; k < 12; k++) {
+    s[56 + k] = clamp01(ZGAP_SCRATCH[k]);
   }
 
   // -------------------------------------------------------------------------
-  // Bank 4 (61..63): Nearest Power-Up drop
+  // Bank 4 (68..79): Combat, loadout & world state
   // -------------------------------------------------------------------------
+  s[68] = clamp01(bestHeadAlign);
+  s[69] = clamp01(closeCount / 6.0);
+  s[70] = clamp01(midCount / 12.0);
+  s[71] = snap.powerOn ? 1.0 : 0.0;
+  s[72] = getWeaponPower(snap.activeWeaponId, snap.activeWeaponPapTier);
+  s[73] = clamp01(snap.activeWeaponPapTier / 3.0);
+  s[74] =
+    snap.altWeaponHasAmmo && snap.altWeaponId
+      ? getWeaponPower(snap.altWeaponId, snap.altWeaponPapTier ?? 0)
+      : snap.altWeaponHasAmmo
+        ? 0.3
+        : 0.0;
+  s[75] = clamp01(snap.ownedPerks.size / 8.0);
+  s[76] = snap.bossActive ? 1.0 : 0.0;
+  s[77] = snap.monkeyActive ? 1.0 : 0.0;
+  s[78] = clamp01(snap.round / 25.0);
+  s[79] = snap.claimReady ? 1.0 : 0.0;
+
+  // -------------------------------------------------------------------------
+  // Bank 5 (80..91): Exact [F] Prompt-In-Front-Of-Me
+  // -------------------------------------------------------------------------
+  const pr = snap.activePrompt;
+  const hasPr = pr.kind !== 'none';
+  s[80] = hasPr ? 1.0 : 0.0;
+  s[81] = hasPr && pr.canAfford ? 1.0 : 0.0;
+  s[82] = hasPr ? clamp01(Math.log1p(Math.max(0, pr.cost) / 250) / POINTS_LOG_DENOM) : 0.0;
+  s[83] = pr.kind === 'door' ? 1.0 : 0.0;
+  s[84] = pr.kind === 'power' || pr.kind === 'relay' ? 1.0 : 0.0;
+  s[85] = pr.kind === 'perk' ? 1.0 : 0.0;
+  s[86] = pr.kind === 'pap' ? 1.0 : 0.0;
+  s[87] = pr.kind === 'armor_bench' ? 1.0 : 0.0;
+  s[88] = pr.kind === 'ammo_refill' ? 1.0 : 0.0;
+  s[89] = pr.kind === 'wallbuy_gun' ? 1.0 : 0.0;
+  s[90] = pr.kind === 'mysterybox' || pr.kind === 'revive' || pr.kind === 'corridor_trap' ? 1.0 : 0.0;
+  s[91] = hasPr ? clamp(pr.weaponDelta, -1, 1) : 0.0;
+
+  // -------------------------------------------------------------------------
+  // Bank 6 (92..111): Unbiased Bunker GPS, door state & raw proximity beacons
+  // -------------------------------------------------------------------------
+  s[92] = clamp(px / 40.0, -1, 1);
+  s[93] = clamp((pz + 12.0) / 36.0, -1, 1);
+  s[94] = sinY;
+  s[95] = cosY;
+
+  for (let d = 0; d < 6; d++) {
+    s[96 + d] = (snap.doorMask & (1 << d)) !== 0 ? 1.0 : 0.0;
+  }
+
+  // Nearest Power-Up Drop (102..104)
   const powerUps = snap.powerUps;
   let nearDropDistSq = Infinity;
   let nearDropDx = 0;
   let nearDropDz = 0;
-
   for (let i = 0; i < powerUps.length; i++) {
     const p = powerUps[i];
     const ddx = p.x - px;
@@ -909,47 +912,214 @@ export function extractSensors(
       nearDropDz = ddz;
     }
   }
-
   if (nearDropDistSq < Infinity) {
     const dropDist = Math.sqrt(nearDropDistSq);
     const invDrop = dropDist > 1e-4 ? 1.0 / dropDist : 0.0;
-    s[61] = clamp01(dropDist / DROP_MAX_RANGE);
-    s[62] = clamp((nearDropDx * rightX + nearDropDz * rightZ) * invDrop, -1, 1);
-    s[63] = clamp((nearDropDx * fwdX + nearDropDz * fwdZ) * invDrop, -1, 1);
+    s[102] = clamp01(dropDist / DROP_MAX_RANGE);
+    s[103] = clamp((nearDropDx * rightX + nearDropDz * rightZ) * invDrop, -1, 1);
+    s[104] = clamp((nearDropDx * fwdX + nearDropDz * fwdZ) * invDrop, -1, 1);
   } else {
-    s[61] = 1.0;
-    s[62] = 0.0;
-    s[63] = 0.0;
+    s[102] = 1.0;
+    s[103] = 0.0;
+    s[104] = 0.0;
   }
+
+  // Nearest Closed Border Door (105..107) — purely closest Euclidean geometry!
+  const doors = snap.borderDoors;
+  let nearDoorDistSq = Infinity;
+  let nearDoorDx = 0;
+  let nearDoorDz = 0;
+  for (let i = 0; i < doors.length; i++) {
+    const d = doors[i];
+    const ddx = d.x - px;
+    const ddz = d.z - pz;
+    const dSq = ddx * ddx + ddz * ddz;
+    if (dSq < nearDoorDistSq) {
+      nearDoorDistSq = dSq;
+      nearDoorDx = ddx;
+      nearDoorDz = ddz;
+    }
+  }
+  if (nearDoorDistSq < Infinity) {
+    const doorDist = Math.sqrt(nearDoorDistSq);
+    const invD = doorDist > 1e-4 ? 1.0 / doorDist : 0.0;
+    s[105] = clamp01(doorDist / BEACON_MAX_RANGE);
+    s[106] = clamp((nearDoorDx * rightX + nearDoorDz * rightZ) * invD, -1, 1);
+    s[107] = clamp((nearDoorDx * fwdX + nearDoorDz * fwdZ) * invD, -1, 1);
+  } else {
+    s[105] = 1.0;
+    s[106] = 0.0;
+    s[107] = 0.0;
+  }
+
+  // Nearest Available Upgrade Station (108..110) — purely closest Euclidean geometry!
+  const stations = snap.availableStations;
+  let nearStnDistSq = Infinity;
+  let nearStnDx = 0;
+  let nearStnDz = 0;
+  for (let i = 0; i < stations.length; i++) {
+    const st = stations[i];
+    const ddx = st.x - px;
+    const ddz = st.z - pz;
+    const dSq = ddx * ddx + ddz * ddz;
+    if (dSq < nearStnDistSq) {
+      nearStnDistSq = dSq;
+      nearStnDx = ddx;
+      nearStnDz = ddz;
+    }
+  }
+  if (nearStnDistSq < Infinity) {
+    const stnDist = Math.sqrt(nearStnDistSq);
+    const invS = stnDist > 1e-4 ? 1.0 / stnDist : 0.0;
+    s[108] = clamp01(stnDist / BEACON_MAX_RANGE);
+    s[109] = clamp((nearStnDx * rightX + nearStnDz * rightZ) * invS, -1, 1);
+    s[110] = clamp((nearStnDx * fwdX + nearStnDz * fwdZ) * invS, -1, 1);
+  } else {
+    s[108] = 1.0;
+    s[109] = 0.0;
+    s[110] = 0.0;
+  }
+
+  // Vertical elevation Y (111) — tracks jumps and crate vaulting
+  s[111] = clamp01(snap.playerY / 1.5);
+
+  // -------------------------------------------------------------------------
+  // Bank 7 (112..149): Squad Role, Self Status & 3 Teammates x 10 Shared Tactical Sensors
+  // -------------------------------------------------------------------------
+  const role = snap.squadRole ?? 'alpha';
+  s[112] = role === 'alpha' ? 1.0 : 0.0;
+  s[113] = role === 'bravo' ? 1.0 : 0.0;
+  s[114] = role === 'charlie' ? 1.0 : 0.0;
+  s[115] = role === 'delta' ? 1.0 : 0.0;
+  s[116] = clamp01(snap.fieldUpgradeCharge ?? 0.0);
+  s[117] = snap.fieldUpgradeActive ? 1.0 : 0.0;
+  s[118] = snap.isDowned ? 1.0 : 0.0;
+  s[119] = clamp01((snap.ownZoneIndex ?? 0) / 5.0);
+
+  const mates = snap.teammates ?? [];
+  for (let m = 0; m < 3; m++) {
+    const base = 120 + m * 10;
+    if (m < mates.length) {
+      const tm = mates[m];
+      const mdx = tm.x - px;
+      const mdz = tm.z - pz;
+      const mDist = Math.sqrt(mdx * mdx + mdz * mdz);
+      const invM = mDist > 1e-4 ? 1.0 / mDist : 0.0;
+      s[base] = clamp01(mDist / 45.0);
+      s[base + 1] = clamp((mdx * rightX + mdz * rightZ) * invM, -1, 1);
+      s[base + 2] = clamp((mdx * fwdX + mdz * fwdZ) * invM, -1, 1);
+      s[base + 3] = tm.isDowned ? -1.0 : clamp(tm.hpRatio, 0.0, 1.0);
+      s[base + 4] = clamp01(Math.log1p(Math.max(0, tm.points ?? 0) / 250) / POINTS_LOG_DENOM);
+      s[base + 5] = clamp01(tm.fieldCharge ?? 0.0);
+      s[base + 6] = tm.fieldActive ? 1.0 : 0.0;
+      s[base + 7] = tm.isReloading ? 1.0 : 0.0;
+      s[base + 8] = clamp01(tm.threatPressure ?? 0.0);
+      s[base + 9] = tm.isDowned ? clamp01(tm.bleedoutRatio ?? 0.0) : 0.0;
+    } else {
+      s[base] = 1.0;
+      s[base + 1] = 0.0;
+      s[base + 2] = 0.0;
+      s[base + 3] = 0.0;
+      s[base + 4] = 0.0;
+      s[base + 5] = 0.0;
+      s[base + 6] = 0.0;
+      s[base + 7] = 0.0;
+      s[base + 8] = 0.0;
+      s[base + 9] = 0.0;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Bank 8 (150..167): 3-Step Mission, All 3 Containment Relays, Boss HP/Phase & Hazards
+  // -------------------------------------------------------------------------
+  s[150] = clamp01(snap.missionStage ?? 0.0);
+  if (snap.missionTarget) {
+    const odx = snap.missionTarget.x - px;
+    const odz = snap.missionTarget.z - pz;
+    const oDist = Math.sqrt(odx * odx + odz * odz);
+    const invO = oDist > 1e-4 ? 1.0 / oDist : 0.0;
+    s[151] = clamp01(oDist / 45.0);
+    s[152] = clamp((odx * rightX + odz * rightZ) * invO, -1, 1);
+    s[153] = clamp((odx * fwdX + odz * fwdZ) * invO, -1, 1);
+  } else {
+    s[151] = 1.0;
+    s[152] = 0.0;
+    s[153] = 0.0;
+  }
+
+  const relays = snap.relays ?? [];
+  for (let r = 0; r < 3; r++) {
+    const base = 154 + r * 3;
+    if (r < relays.length) {
+      const rel = relays[r];
+      const rDist = Math.hypot(rel.x - px, rel.z - pz);
+      s[base] = clamp01(rel.state / 3.0);
+      s[base + 1] = clamp01(rel.progress);
+      s[base + 2] = clamp01(rDist / 45.0);
+    } else {
+      s[base] = 0.0;
+      s[base + 1] = 0.0;
+      s[base + 2] = 1.0;
+    }
+  }
+
+  s[163] = clamp01(snap.bossPhaseNorm ?? 0.0);
+  s[164] = clamp01(snap.bossHpRatio ?? 0.0);
+  s[165] = clamp01(snap.inHazardZone ?? 0.0);
+  s[166] = clamp01(snap.shockwaveIncoming ?? 0.0);
+  s[167] = clamp01(snap.corridorTrapReady ?? 0.0);
 
   return s;
 }
 
 /**
- * Decodes the 12 raw neural network output activations into continuous movement/aim rates
- * and discrete combat/interaction commands.
- * Clean 0.5 threshold on all 8 Bernoulli discrete heads matches PPO logits > 0 exactly.
+ * Zero-allocation variant of decodeOutputsToControl() that writes directly into `target`.
+ */
+export function decodeOutputsToControlInto(
+  outputs: Float32Array,
+  target: AIControlOutput
+): AIControlOutput {
+  target.moveForward = clamp(Number.isFinite(outputs[0]) ? outputs[0] : 0, -1, 1);
+  target.moveStrafe = clamp(Number.isFinite(outputs[1]) ? outputs[1] : 0, -1, 1);
+  target.turnYawRate = clamp(Number.isFinite(outputs[2]) ? outputs[2] : 0, -1, 1) * MAX_TURN_YAW_RATE;
+  target.aimPitchRate = clamp(Number.isFinite(outputs[3]) ? outputs[3] : 0, -1, 1) * MAX_AIM_PITCH_RATE;
+  target.sprint = outputs[4] > 0.5;
+  target.fire = outputs[5] > 0.5;
+  target.ads = outputs[6] > 0.5;
+  target.reload = outputs[7] > 0.5;
+  target.knife = outputs[8] > 0.5;
+  target.interact = outputs[9] > 0.5;
+  target.grenade = outputs[10] > 0.5;
+  target.switchWeapon = outputs[11] > 0.5;
+  target.jump = outputs[12] > 0.5;
+  target.crouchSlide = outputs[13] > 0.5;
+  target.monkeyBomb = outputs[14] > 0.5;
+  target.fieldUpgrade = outputs[15] > 0.5;
+  return target;
+}
+
+/**
+ * Decodes the 16 raw neural network output activations into full human + squad controller commands.
  */
 export function decodeOutputsToControl(outputs: Float32Array): AIControlOutput {
-  const moveForward = clamp(Number.isFinite(outputs[0]) ? outputs[0] : 0, -1, 1);
-  const moveStrafe = clamp(Number.isFinite(outputs[1]) ? outputs[1] : 0, -1, 1);
-  const turnYaw = clamp(Number.isFinite(outputs[2]) ? outputs[2] : 0, -1, 1);
-  const aimPitch = clamp(Number.isFinite(outputs[3]) ? outputs[3] : 0, -1, 1);
-
-  return {
-    moveForward,
-    moveStrafe,
-    turnYawRate: turnYaw * MAX_TURN_YAW_RATE,
-    aimPitchRate: aimPitch * MAX_AIM_PITCH_RATE,
-    sprint: outputs[4] > 0.5,
-    fire: outputs[5] > 0.5,
-    ads: outputs[6] > 0.5,
-    reload: outputs[7] > 0.5,
-    knife: outputs[8] > 0.5,
-    interact: outputs[9] > 0.5,
-    grenade: outputs[10] > 0.5,
-    switchWeapon: outputs[11] > 0.5,
-  };
+  return decodeOutputsToControlInto(outputs, {
+    moveForward: 0,
+    moveStrafe: 0,
+    turnYawRate: 0,
+    aimPitchRate: 0,
+    sprint: false,
+    fire: false,
+    ads: false,
+    reload: false,
+    knife: false,
+    interact: false,
+    grenade: false,
+    switchWeapon: false,
+    jump: false,
+    crouchSlide: false,
+    monkeyBomb: false,
+    fieldUpgrade: false,
+  });
 }
 
 function formatPowerUpLabel(type: PowerUpType): string {
@@ -969,50 +1139,41 @@ function formatPowerUpLabel(type: PowerUpType): string {
   }
 }
 
-function classifyInteractableTactic(
-  snap: SensorWorldSnapshot,
-  obj: { x: number; z: number; cost: number; priority: number; canUseNow: boolean; doorIndex?: number }
-): { tactic: DiscoveredTacticId; label: string } {
-  if (obj.doorIndex !== undefined && obj.doorIndex >= 0) {
-    return { tactic: 'sector_expansion', label: 'Sector Door' };
+function classifyPromptTactic(kind: SensorPromptKind): {
+  tactic: DiscoveredTacticId;
+  label: string;
+} {
+  switch (kind) {
+    case 'door':
+      return { tactic: 'sector_expansion', label: 'Sector Door' };
+    case 'power':
+      return { tactic: 'power_perk_rush', label: 'Power Switch' };
+    case 'perk':
+      return { tactic: 'power_perk_rush', label: 'Perk Machine' };
+    case 'pap':
+      return { tactic: 'weapon_upgrade', label: 'Pack-a-Punch' };
+    case 'armor_bench':
+      return { tactic: 'armor_breakthrough', label: 'Armor / Tactical Bench' };
+    case 'ammo_refill':
+      return { tactic: 'weapon_upgrade', label: 'Ammo Cache' };
+    case 'wallbuy_gun':
+      return { tactic: 'weapon_upgrade', label: 'Wall Weapon' };
+    case 'mysterybox':
+      return { tactic: 'weapon_upgrade', label: 'Mystery Box' };
+    case 'relay':
+      return { tactic: 'relay_override', label: 'Containment Relay' };
+    case 'corridor_trap':
+      return { tactic: 'crowd_grenade', label: 'Corridor Arc-Trap' };
+    case 'revive':
+      return { tactic: 'squad_revive', label: 'Revive Squadmate' };
+    default:
+      return { tactic: 'sector_expansion', label: 'Interactable' };
   }
-
-  if (obj.cost === 0 && !snap.powerOn && obj.z < -10) {
-    return { tactic: 'power_perk_rush', label: 'Power Switch' };
-  }
-
-  if (obj.cost >= 4500) {
-    return { tactic: 'weapon_upgrade', label: 'Pack-a-Punch' };
-  }
-
-  if (
-    (obj.cost >= 2000 && obj.cost <= 3000) ||
-    (Math.hypot(obj.x + 11.15, obj.z - 5.0) < 2.2 && !snap.ownedPerks.has('quick_revive'))
-  ) {
-    const label = obj.cost === 2500 ? 'Juggernog' : obj.cost === 3000 ? 'Speed Cola' : 'Perk Machine';
-    return { tactic: 'power_perk_rush', label };
-  }
-
-  const onDoorSpine =
-    Math.abs(Math.abs(obj.x) - 12.0) < 1.5 &&
-    (Math.abs(obj.z - 10.0) < 2.5 || Math.abs(obj.z + 6.0) < 2.5);
-  if (onDoorSpine || (obj.cost === 750 && snap.unlockedZones.size < 4)) {
-    return { tactic: 'sector_expansion', label: 'Sector Door' };
-  }
-
-  if (obj.cost >= 500 || obj.cost === 10) {
-    const label = obj.cost === 950 || obj.cost === 10 ? 'Mystery Box' : 'Wall Weapon';
-    return { tactic: 'weapon_upgrade', label };
-  }
-
-  return !snap.powerOn
-    ? { tactic: 'power_perk_rush', label: 'Objective' }
-    : { tactic: 'sector_expansion', label: 'Sector Objective' };
 }
 
 /**
- * Interprets the 64-dim sensory vector + neural motor command to identify which emergent
- * survival tactics the GRU policy is actively executing.
+ * Interprets the 112-dim sensory vector + 15-action neural motor command to identify which
+ * emergent survival tactics the GRU-256 policy is actively executing.
  */
 export function detectActiveTactics(
   snap: SensorWorldSnapshot,
@@ -1022,10 +1183,10 @@ export function detectActiveTactics(
   const tactics: DiscoveredTacticId[] = [];
   const clauses: string[] = [];
 
-  const nearZDist = inputs[12] * NEAR_ZOMBIE_MAX_RANGE;
-  const nearZRight = inputs[13];
-  const nearZFwd = inputs[14];
-  const headAlign = inputs[36];
+  const nearZDist = inputs[20] * NEAR_ZOMBIE_MAX_RANGE;
+  const nearZRight = inputs[21];
+  const nearZFwd = inputs[22];
+  const headAlign = inputs[68];
 
   const lidarFwd = inputs[44];
   const lidarFR = inputs[45];
@@ -1033,15 +1194,9 @@ export function detectActiveTactics(
   const lidarLeft = inputs[53];
   const lidarFL = inputs[55];
 
-  const objDist = inputs[56] * OBJ_MAX_RANGE;
-  const objRight = inputs[57];
-  const objFwd = inputs[58];
-  const canAffordSig = inputs[59];
-  const objPriority = inputs[60];
-
-  const dropDist = inputs[61] * DROP_MAX_RANGE;
-  const dropRight = inputs[62];
-  const dropFwd = inputs[63];
+  const dropDist = inputs[102] * DROP_MAX_RANGE;
+  const dropRight = inputs[103];
+  const dropFwd = inputs[104];
 
   let aliveCount = 0;
   let closeCount = 0;
@@ -1063,7 +1218,51 @@ export function detectActiveTactics(
   const moveTowardZ =
     moveMag > 0.05 ? (control.moveStrafe * nearZRight + control.moveForward * nearZFwd) / moveMag : 0;
 
-  // 1. Horde Kiting
+  // 1. Tactical Slide / PhD Slider Shockwave
+  if (snap.isSliding || (control.crouchSlide && control.sprint && snap.slideReady)) {
+    tactics.push('tactical_slide');
+    clauses.push(
+      snap.hasPhdSlider && nearZDist < 4.5 ? 'PhD Slider shockwave breach' : 'Tactical sprint-slide'
+    );
+  }
+
+  // 2. Crouch Vent Escape
+  if (snap.isCrouching && !snap.isSliding && moveMag > 0.25) {
+    tactics.push('vent_escape');
+    clauses.push('Crouch-vent maneuver');
+  }
+
+  // 3. Monkey Bomb Decoy
+  if ((control.monkeyBomb && snap.monkeyBombs > 0) || snap.monkeyActive) {
+    tactics.push('monkey_decoy');
+    clauses.push(snap.monkeyActive ? 'Exploiting Monkey Bomb lure' : 'Deploying Monkey Bomb decoy');
+  }
+
+  // 3b. Squad Field Upgrade / Raid Boss Hazard Dodge / Revive
+  if (control.fieldUpgrade && (snap.fieldUpgradeCharge ?? 0) >= 0.99) {
+    tactics.push('field_upgrade_clutch');
+    clauses.push('Deploying Squad Field Upgrade');
+  }
+  if ((snap.inHazardZone ?? 0) > 0.2 || (snap.shockwaveIncoming ?? 0) > 0.2) {
+    if (control.jump || snap.isSliding || moveMag > 0.45) {
+      tactics.push('boss_hazard_dodge');
+      clauses.push(
+        (snap.shockwaveIncoming ?? 0) > 0.2 ? 'Jumping Warden shockwave' : 'Evading Boss Plasma Pillar'
+      );
+    }
+  }
+
+  // 4. Armor / I-Frame Breakthrough
+  if (
+    (snap.hitGraceActive || (snap.armor > 0 && closeCount >= 2)) &&
+    moveMag > 0.45 &&
+    (control.sprint || snap.isSliding || control.jump)
+  ) {
+    tactics.push('armor_breakthrough');
+    clauses.push('Armor-tank gap breakthrough');
+  }
+
+  // 5. Horde Kiting
   if (
     aliveCount > 0 &&
     nearZDist < 8.5 &&
@@ -1082,7 +1281,7 @@ export function detectActiveTactics(
     clauses.push(`Kiting ${hostiles} hostile${hostiles > 1 ? 's' : ''} ${dir}`);
   }
 
-  // 2. Headshot Precision
+  // 6. Headshot Precision
   if (
     control.fire &&
     !snap.isReloading &&
@@ -1095,19 +1294,19 @@ export function detectActiveTactics(
     clauses.push(`Headshot lock (${Math.round(headAlign * 100)}%)`);
   }
 
-  // 3. Knife Economy
+  // 7. Knife Economy
   if (control.knife && aliveCount > 0 && nearZDist <= 3.2) {
     tactics.push('knife_economy');
     clauses.push(`Knifing close threat (${nearZDist.toFixed(1)}m)`);
   }
 
-  // 4. Crowd Grenade
+  // 8. Crowd Grenade
   if (control.grenade && snap.grenades > 0 && (midCount >= 2 || closeCount >= 2)) {
     tactics.push('crowd_grenade');
     clauses.push(`Fragging cluster of ${Math.max(closeCount, midCount)}`);
   }
 
-  // 5. Safe Reload
+  // 9. Safe Reload
   if (
     (control.reload || snap.isReloading) &&
     snap.magAmmo < snap.magSize &&
@@ -1120,7 +1319,7 @@ export function detectActiveTactics(
     clauses.push(`Safe reload${gapText}`);
   }
 
-  // 6. Power-Up Intercept
+  // 10. Power-Up Intercept
   if (snap.powerUps.length > 0 && dropDist < 18.0) {
     const moveTowardDrop =
       moveMag > 0.2 ? (control.moveStrafe * dropRight + control.moveForward * dropFwd) / moveMag : 0;
@@ -1140,39 +1339,30 @@ export function detectActiveTactics(
     }
   }
 
-  // 7. Objective progression (nav-graph routed)
-  const bestObjIdx = findBestInteractableIndex(snap);
-  if (bestObjIdx >= 0 && objPriority > 0.1 && canAffordSig >= 0.5) {
-    const moveTowardObj =
-      moveMag > 0.2 ? (control.moveStrafe * objRight + control.moveForward * objFwd) / moveMag : 0;
-    const activating = control.interact && (canAffordSig >= 0.99 || objDist <= 3.5);
-    const approaching = moveMag > 0.25 && moveTowardObj > 0.45 && objDist < 24.0;
-
-    if (activating || approaching) {
-      const { tactic, label } = classifyInteractableTactic(snap, snap.interactables[bestObjIdx]);
-      if (!tactics.includes(tactic)) {
-        tactics.push(tactic);
-      }
-      clauses.push(
-        activating ? `Activating ${label}` : `Routing to ${label} (${objDist.toFixed(1)}m)`
-      );
-    }
+  // 11. Active Prompt Activation (100% net-decided!)
+  if (control.interact && snap.activePrompt.kind !== 'none' && snap.activePrompt.canAfford) {
+    const { tactic, label } = classifyPromptTactic(snap.activePrompt.kind);
+    if (!tactics.includes(tactic)) tactics.push(tactic);
+    clauses.push(`Activating ${snap.activePrompt.label ?? label}`);
   }
 
-  // 8. Wall Avoidance
+  // 12. Wall Avoidance
   const frontBlocked = Math.min(lidarFwd, lidarFR, lidarFL) < 0.22;
   const leftTight = lidarLeft < 0.16 && control.moveStrafe > 0.2;
   const rightTight = lidarRight < 0.16 && control.moveStrafe < -0.2;
-  const steeringAwayFront =
-    frontBlocked &&
-    (control.moveForward < 0.3 ||
-      Math.abs(control.turnYawRate) > 0.6 ||
-      Math.abs(control.moveStrafe) > 0.3);
-
-  if (steeringAwayFront || leftTight || rightTight) {
+  if (
+    (frontBlocked &&
+      (control.moveForward < 0.3 ||
+        Math.abs(control.turnYawRate) > 0.6 ||
+        Math.abs(control.moveStrafe) > 0.3 ||
+        control.jump ||
+        control.crouchSlide)) ||
+    leftTight ||
+    rightTight
+  ) {
     tactics.push('wall_avoidance');
     if (clauses.length < 2) {
-      clauses.push('Clearing wall corridor');
+      clauses.push('Navigating tight corridor');
     }
   }
 
@@ -1186,7 +1376,7 @@ export function detectActiveTactics(
   } else if (control.fire && snap.magAmmo > 0 && !snap.isReloading) {
     thought = `Engaging target at ${nearZDist.toFixed(1)}m`;
   } else if (Math.abs(control.turnYawRate) > 0.8) {
-    thought = `Acquiring threat bearing (${nearZDist.toFixed(1)}m)`;
+    thought = `Scanning 360° gap radar (${nearZDist.toFixed(1)}m)`;
   } else {
     thought = `Tracking ${aliveCount} hostile${aliveCount > 1 ? 's' : ''} • Nearest ${nearZDist.toFixed(1)}m`;
   }

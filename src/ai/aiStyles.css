@@ -207,14 +207,14 @@
 }
 
 .nl-pilot-btn.is-hand-to-ai {
-  border-color: rgba(34, 197, 94, 0.6);
-  background: rgba(21, 128, 61, 0.82);
-  color: #f0fdf4;
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(14, 116, 144, 0.78);
+  color: #e0f2fe;
 }
 
 .nl-pilot-btn.is-hand-to-ai:hover {
-  background: rgba(22, 163, 74, 0.95);
-  border-color: #4ade80;
+  background: rgba(2, 132, 199, 0.92);
+  border-color: #7dd3fc;
 }
 
 .nl-kbd-mini {
@@ -415,24 +415,24 @@
 .nl-net-canvas {
   display: block;
   width: 100%;
-  height: 210px;
+  height: 224px;
 }
 
 .nl-canvas-legend {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 5px 8px;
   background: rgba(18, 22, 29, 0.96);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--nl-text-muted);
 }
 
 .nl-arch-text {
   font-family: var(--nl-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -442,15 +442,15 @@
 .nl-legend-keys {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   white-space: nowrap;
 }
 
 .nl-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+  gap: 4px;
+  font-size: 10.5px;
   font-weight: 500;
 }
 
@@ -511,6 +511,134 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.nl-tactics-grid.is-compact-active {
+  min-height: 24px;
+  align-items: center;
+}
+
+.nl-tactics-grid.is-compact-active .nl-tactic-pill {
+  display: none;
+}
+
+.nl-tactics-grid.is-compact-active .nl-tactic-pill.is-active {
+  display: inline-flex;
+}
+
+.nl-tactics-idle {
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.68);
+}
+
+/* Clickable [1-4] Operator POV + [5] Tac-Cam Tabs */
+.nl-squad-cam-bar {
+  display: none;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.nl-squad-cam-bar.is-visible {
+  display: grid;
+}
+.nl-cam-tab {
+  appearance: none;
+  padding: 4px 2px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+  font-family: var(--nl-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.nl-cam-tab:hover {
+  border-color: var(--cam-accent, #38bdf8);
+  color: #ffffff;
+}
+.nl-cam-tab.is-active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--cam-accent, #38bdf8);
+  color: #ffffff;
+}
+
+/* Live 4x4 TarMAC Squad Attention Heatmap */
+.nl-tarmac-box {
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(9, 13, 20, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.nl-tarmac-box.is-visible {
+  display: flex;
+}
+.nl-tarmac-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1px;
+}
+.nl-tarmac-title {
+  font-family: var(--nl-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #bae6fd;
+}
+.nl-tarmac-cols {
+  display: grid;
+  grid-template-columns: repeat(4, 38px);
+  gap: 3px;
+  text-align: center;
+  font-family: var(--nl-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+.nl-tarmac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+.nl-tarmac-row.is-focus {
+  background: rgba(56, 189, 248, 0.12);
+}
+.nl-tarmac-row.is-downed .nl-tarmac-rname {
+  color: #ef4444 !important;
+}
+.nl-tarmac-rname {
+  font-family: var(--nl-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.nl-tarmac-cells {
+  display: grid;
+  grid-template-columns: repeat(4, 38px);
+  gap: 3px;
+}
+.nl-tarmac-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  border-radius: 3px;
+  font-family: var(--nl-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.nl-tarmac-cell.is-hot {
+  border-color: #7dd3fc;
+  color: #ffffff;
+  font-weight: 700;
 }
 
 .nl-tactic-pill {
@@ -1214,17 +1342,31 @@
    Responsive Safeguards
    ============================================================================ */
 
-@media (max-height: 760px) {
+@media (max-width: 1360px) {
+  .nl-panel {
+    width: 368px;
+  }
+}
+
+@media (max-height: 780px) {
   .nl-panel {
     top: 10px;
     right: 12px;
   }
-  .nl-body {
+  .nl-header {
+    padding: 8px 11px;
     gap: 7px;
-    padding: 8px 12px 10px;
+  }
+  .nl-body {
+    gap: 6px;
+    padding: 7px 10px 9px;
   }
   .nl-net-canvas {
-    height: 184px;
+    height: 196px;
+  }
+  .nl-tarmac-cell {
+    height: 14px;
+    font-size: 9px;
   }
 }
 

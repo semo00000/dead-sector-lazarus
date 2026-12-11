@@ -6,6 +6,9 @@ import type * as THREE from 'three';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type DifficultyMode = 'classic' | 'hardcore';
+export type GameMode = 'solo' | 'solo_ai' | 'squad_ai' | 'coop_3ai';
+export type SquadRoleId = 'alpha' | 'bravo' | 'charlie' | 'delta';
+export type FieldUpgradeId = 'aether_shroud' | 'healing_aura' | 'frenzied_guard' | 'energy_mine';
 export type ZoneId =
   | 'courtyard'
   | 'armory'
@@ -77,7 +80,8 @@ export type ZombieKind =
   | 'hellhound'
   | 'brute'
   | 'panzer_soldat'
-  | 'tesla_abomination';
+  | 'tesla_abomination'
+  | 'lazarus_warden';
 
 export type ZombieAIState =
   | 'spawning'
@@ -296,6 +300,30 @@ export interface AmmoCacheDef {
   rotationY: number;
 }
 
+export interface OverrideRelayDef {
+  id: string;
+  name: string;
+  zone: ZoneId;
+  x: number;
+  z: number;
+  chargeDuration: number;
+}
+
+export interface CorridorTrapDef {
+  id: string;
+  name: string;
+  zone: ZoneId;
+  switchX: number;
+  switchZ: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  cost: number;
+  duration: number;
+  cooldown: number;
+}
+
 export interface LightDef {
   x: number;
   y: number;
@@ -336,6 +364,8 @@ export interface MapDefinition {
   packAPunch: PackAPunchDef;
   armorBenches: ArmorBenchDef[];
   ammoCaches: AmmoCacheDef[];
+  overrideRelays: OverrideRelayDef[];
+  corridorTraps: CorridorTrapDef[];
   lights: LightDef[];
   hellhoundSpawns: Array<{ zone: ZoneId; x: number; z: number }>;
 }
@@ -413,7 +443,7 @@ export interface ZombieEntity {
   isBoss?: boolean;
   bossName?: string;
   bossSubtitle?: string;
-  bossPhase?: 1 | 2;
+  bossPhase?: 1 | 2 | 3;
   weakpointBroken?: boolean;
   elementalStatus?: ZombieElementalStatus | null;
   hasHead: boolean;
@@ -443,14 +473,60 @@ export interface ZombieDamageResult {
 export interface BossHUDState {
   name: string;
   subtitle: string;
-  kind: 'panzer_soldat' | 'tesla_abomination';
+  kind: 'panzer_soldat' | 'tesla_abomination' | 'lazarus_warden';
   hp: number;
   maxHp: number;
   armorHp: number;
   maxArmorHp: number;
-  phase: 1 | 2;
+  phase: 1 | 2 | 3;
   weakpointExposed: boolean;
   telegraphLabel: string | null;
+}
+
+export interface BossHazardRing {
+  id: number;
+  kind: 'plasma_pillar' | 'shockwave_ring';
+  x: number;
+  z: number;
+  radius: number;
+  currentRadius: number;
+  progress: number; // 0..1
+  jumpable: boolean;
+}
+
+export interface SquadMemberHUDState {
+  index: number;
+  role: SquadRoleId;
+  callsign: string;
+  fieldUpgrade: FieldUpgradeId;
+  fieldUpgradeLabel: string;
+  fieldCharge: number; // 0..1
+  fieldActive: boolean;
+  isHuman: boolean;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  maxArmor: number;
+  isDowned: boolean;
+  bleedoutFrac: number; // 0..1
+  reviveProgress: number; // 0..1
+  zone: ZoneId;
+  points: number;
+  kills: number;
+  revives: number;
+  weaponName: string;
+  papTier: 0 | 1 | 2 | 3;
+  activeCam: boolean;
+}
+
+export interface MissionHUDState {
+  stage: 0 | 1 | 2 | 3; // 0=Power, 1=Relays (0..3), 2=Warden Boss, 3=Complete
+  title: string;
+  detail: string;
+  relaysDone: number;
+  relaysTotal: number;
+  activeRelayProgress: number; // 0..1
+  completed: boolean;
 }
 
 export interface PowerUpEntity {
@@ -530,7 +606,10 @@ export interface InteractPrompt {
     | 'power'
     | 'pap'
     | 'armor_bench'
-    | 'ammo_cache';
+    | 'ammo_cache'
+    | 'relay'
+    | 'corridor_trap'
+    | 'revive';
 }
 
 export interface GameSettings {
@@ -584,7 +663,10 @@ export interface MinimapSnapshot {
   powerPos: { x: number; z: number };
   powerOn: boolean;
   papPos: { x: number; z: number };
-  doors: Array<{ x: number; z: number; isOpen: boolean }>;
+  doors: Array<{ x: number; z: number; isOpen: boolean; orientation?: 'x' | 'z' }>;
+  squadmates?: Array<{ x: number; z: number; yaw: number; role: SquadRoleId; isDowned: boolean; active: boolean }>;
+  relays?: Array<{ x: number; z: number; state: 'locked' | 'ready' | 'charging' | 'done' }>;
+  hazards?: Array<{ x: number; z: number; radius: number }>;
 }
 
 export interface HUDState {
@@ -644,6 +726,17 @@ export interface HUDState {
   nukeFlash: number; // 0..1
   fps: number;
   aiSummaryLabel?: string;
+  gameMode?: GameMode;
+  squad?: SquadMemberHUDState[];
+  mission?: MissionHUDState;
+  cameraLabel?: string;
+  isTacCam?: boolean;
+  fieldUpgrade?: {
+    id: FieldUpgradeId;
+    label: string;
+    charge: number; // 0..1
+    active: boolean;
+  };
 }
 
 export interface IAudioEngine {

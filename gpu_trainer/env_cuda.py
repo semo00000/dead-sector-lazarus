@@ -1,23 +1,35 @@
 """
-Project Lazarus v2 — High-Fidelity Pure-CUDA Vectorized DEAD SECTOR Zombies Simulator.
+Project Lazarus v3 — Full-Physics Pure-CUDA Vectorized DEAD SECTOR Zombies Simulator.
 
-Runs B = 1,024 .. 4,096 simultaneous Call of Duty Zombies matches in parallel on an NVIDIA GPU
+Runs B = 1,024..4,096 simultaneous Call of Duty Zombies matches in parallel on an NVIDIA GPU
 (RTX 5060 Ti Blackwell / CUDA 12.8) with ZERO Python loops over the batch dimension!
 
-Exact 1:1 parity with the browser 3D game (`GameEngine.ts`, `Sensors.ts`, `bunkerNavGraph.ts`):
+Exact 1:1 parity with `src/ai/Sensors.ts`, `src/engine/PlayerController.ts`, `src/engine/GameEngine.ts`:
   - Locked 20 Hz tick cadence (`dt = 0.05s`)
-  - Exact 64-dim egocentric sensor vector (vitals, kinesthetics, stuck detector, Top-3 nearest
-    zombies x 8 features, 3D wall-occluded LOS, 12-ray egocentric Lidar, 38-node nav-graph
-    path-routed objective bearing, nearest power-up drop)
-  - Full 3D ray-AABB wall occlusion for BOTH aiming (`hasLOS`, `bestHeadAlign`) and shooting
-    (bullets stop at walls/pillars/closed doors; explicit wall-shooting penalties & metrics)
-  - Real 38-node Bunker Nav Graph zombie pathfinding + AABB wall-sliding collision (zombies
-    never clip through walls or closed doors!)
-  - Realistic weapon ballistics (recoil, hip/ADS spread, penetration, shotguns, splash,
-    Thundergun), 3.2s Mystery Box & Pack-a-Punch state machines, exact Interactables.ts facing
-    & zone rules, Quick Revive self-revive, Hellhounds (R5/10/15), Armored Brutes (R8/12+)
-  - 3-stage curriculum + domain randomization + per-env partial auto-reset (`reset_mask`)
-  - 16-dim privileged critic state for Asymmetric Recurrent PPO (stripped on browser export)
+  - Exact 112-dim UNASSISTED sensor vector (ZERO heuristic objective router!):
+      Bank 0 (0..19)   : Vitals, Ballistic Armor, Hit-Grace i-frames, Stamina, Ammo, Reload,
+                         Grenades, Monkey Bombs, Points(25k), Vel(12m/s), Pitch, Stuck,
+                         Sliding, Crouching, Grounded, SlideReady, Jugg, PhD Slider
+      Bank 1 (20..43)  : Top-3 nearest living zombies x 8 (dist, bearing, yaw/pitch err, 3D LOS, speed, closing)
+      Bank 2 (44..55)  : Height-aware 12-ray egocentric Lidar (reveals 1.45m crouch vents & clears 0.96m cover on jump!)
+      Bank 3 (56..67)  : 360-deg 12-sector Zombie-Gap / Threat-Density Radar aligned 1:1 with Lidar rays
+      Bank 4 (68..79)  : HeadAlign, CloseZ, MidZ, Power, WpnPower, PaP Tier, AltWpnPower, Perks, Boss, Monkey, Round, ClaimReady
+      Bank 5 (80..91)  : Exact [F] Prompt-In-Front-Of-Me (hasPrompt, canAfford, cost, 8-way kind, weaponPowerDelta!)
+      Bank 6 (92..111) : Bunker GPS (mapX, mapZ, sinYaw, cosYaw), 6 door open bits, raw proximity beacons
+                         (nearest drop, nearest border door, nearest available station), elevation Y
+  - Full 15-action human controller:
+      Continuous [0..3]: moveForward, moveStrafe, turnYaw, aimPitch
+      Discrete  [4..14]: sprint, fire, ads, reload, knife, interact, grenade, switchWeapon,
+                         jump, crouchSlide, monkeyBomb
+  - Full v2.0 Operation Overdrive physics & mechanics:
+      * 3D height-aware AABB collision: 1.85m standing / 1.20m crouch / 1.05m slide vs 1.45m Maintenance Vents
+      * Jump & Gravity (`JUMP_VELOCITY = 5.85`, `GRAVITY = -17.0`, vaulting 0.96m sandbags/crates)
+      * Tactical Sprint-Slide (`10.6/11.8 m/s`, `0.68s`, Slide-Cancel into Jump or Sprint after `0.22s`)
+      * PhD Slider 4.0m explosive shockwave (`450 + round * 95` dmg, `14.5` knockback impulse!)
+      * Anti-windmill Hit-Grace i-frames (`0.28s`) + 60% Ballistic Armor Vest absorption
+      * Monkey Bombs (`1000 pts` at Armor Bench -> 2 decoys, `5.5s` global zombie lure + `7.0m` 3500-dmg blast)
+  - Sparse-Dominant Rewards (ZERO hit-fear penalty, ZERO bossy kiting/orbital shaping!)
+  - Adversarial Corner-Trap Curriculum + 32-dim RND Curiosity feature extractor
 """
 
 from __future__ import annotations
@@ -29,31 +41,54 @@ from typing import Any
 
 import torch
 
-from model import CRITIC_PRIVILEGED_SIZE, NN_INPUT_SIZE
+from model import CRITIC_PRIVILEGED_SIZE, NN_INPUT_SIZE, RND_FEAT_SIZE
 
-# Exact constants synced 1:1 with src/ai/Sensors.ts & src/engine/PlayerController.ts (v2.0 Operation Overdrive)
+# Exact constants synced 1:1 with src/ai/Sensors.ts & src/engine/PlayerController.ts
 AI_DECISION_DT = 0.05
 PLAYER_EYE_OFFSET = 1.65
+PLAYER_CROUCH_EYE_OFFSET = 1.05
+PLAYER_SLIDE_EYE_OFFSET = 0.82
 PLAYER_RADIUS = 0.38
+STANDING_HEIGHT = 1.85
+CROUCH_HEIGHT = 1.20
+SLIDE_HEIGHT = 1.05
+CEILING_Y = 4.6
+
+GRAVITY = -17.0
+JUMP_VELOCITY = 5.85
 BASE_WALK_SPEED = 5.15
 SPRINT_MULT = 1.52
 ADS_MULT = 0.62
+CROUCH_MULT = 0.60
+SLIDE_INIT_SPEED = 10.6
+SLIDE_INIT_SPEED_STAMIN = 11.8
+SLIDE_DURATION = 0.68
+SLIDE_COOLDOWN = 0.85
+SLIDE_STAMINA_COST = 18.0
+SLIDE_CANCEL_SPRINT_MIN = 0.22
+
 MAX_TURN_YAW_RATE = 4.6
 MAX_AIM_PITCH_RATE = 2.6
 AI_PITCH_DAMPING = 2.8
 HEALTH_REGEN_DELAY = 3.0
+HIT_GRACE_DURATION = 0.28
 MAX_PLAYER_ARMOR = 150.0
 ARMOR_REFILL_COST = 1000.0
+MONKEY_BOMB_COST = 1000.0
+MAX_MONKEY_BOMBS = 2.0
+MONKEY_FUSE_DURATION = 5.5
+MONKEY_BLAST_RADIUS = 7.0
+MONKEY_BLAST_DAMAGE = 3500.0
 MAX_ACTIVE_HELLHOUNDS = 6
 
 LIDAR_MAX_RANGE = 14.0
+ZGAP_MAX_RANGE = 10.0
 NEAR_ZOMBIE_MAX_RANGE = 24.0
 HEAD_ALIGN_MAX_RANGE = 22.0
-THREAT_REPULSION_MAX_RANGE = 14.0
-OBJ_MAX_RANGE = 32.0
+BEACON_MAX_RANGE = 28.0
 DROP_MAX_RANGE = 24.0
-POINTS_LOG_DENOM = math.log1p(10000.0 / 250.0)
-MAX_PLAYER_VEL_NORM = 8.0
+POINTS_LOG_DENOM = math.log1p(25000.0 / 250.0)
+MAX_PLAYER_VEL_NORM = 12.0
 MAX_PITCH_NORM = 0.85
 MAX_ZOMBIE_SPEED_NORM = 6.0
 MAX_CLOSING_VEL_NORM = 8.0
@@ -70,6 +105,7 @@ ZONE_TO_IDX = {
     "containment_lab": 5,
 }
 NUM_ZONES = len(ZONE_TO_IDX)
+
 PERK_BIT = {
     "quick_revive": 1 << 0,
     "juggernog": 1 << 1,
@@ -100,11 +136,25 @@ WEAPON_QUALITY_BASE = {
     "wunderwaffe": 0.96,
 }
 
+# 12 verified tight corner / corridor trap anchors across all 6 sectors (x, z, outward_yaw, zone_idx)
+CORNER_TRAP_ANCHORS = [
+    (-10.4, 3.6, -2.35, 0),     # Courtyard NW corner -> facing SE
+    (10.4, 20.4, 0.78, 0),      # Courtyard SE corner -> facing NW
+    (-10.4, 20.4, -0.78, 0),    # Courtyard SW corner -> facing NE
+    (-24.4, 16.4, -0.78, 1),    # Armory SW corner (right beside Crouch Vent A!)
+    (-13.8, -8.4, 2.35, 1),     # Armory NE corner
+    (13.8, 16.4, -0.78, 2),     # Mess Hall SW corner
+    (13.8, -8.4, -2.35, 2),     # Mess Hall NW corner
+    (0.0, -21.8, 3.14, 3),      # Generator PaP alcove -> facing South
+    (-10.2, -22.2, -2.6, 3),    # Generator NW corner (right beside Crouch Vent B!)
+    (16.2, -44.2, 2.35, 4),     # Reactor Yard NE corner
+    (-38.2, -8.2, -2.35, 5),    # Containment Lab NW corner
+    (-27.8, 16.2, 0.78, 5),     # Containment Lab SE corner (other side of Vent A!)
+]
+
 
 class VectorizedZombiesEnv:
-    """
-    Fully GPU-resident batched DEAD SECTOR Zombies simulator (20 Hz, 64-dim sensors).
-    """
+    """Fully GPU-resident batched DEAD SECTOR v3 Zombies simulator (20 Hz, 112-dim sensors, 15 actions)."""
 
     def __init__(
         self,
@@ -113,12 +163,12 @@ class VectorizedZombiesEnv:
         dt: float = AI_DECISION_DT,
         map_json_path: str | Path | None = None,
         stage: int = 0,
-        max_episode_steps: int = 3600,
+        max_episode_steps: int = 6000,
     ) -> None:
         self.B = int(batch_size)
         self.device = torch.device(device)
         self.dt = float(dt)
-        self.stage = int(stage)  # 0=pure eval, 1=marksmanship, 2=kiting, 3=macro progression
+        self.stage = int(stage)  # 0=pure eval, 1=mechanics+aim+traps, 2=sparse+RND+traps, 3=authentic polish
         self.max_episode_steps = int(max_episode_steps)
 
         if map_json_path is None:
@@ -137,8 +187,8 @@ class VectorizedZombiesEnv:
         dev = self.device
         md = self.map_data
 
-        # 1. Walking/Lidar colliders (maxY >= 0.4 and minY <= 2.0) + 4 doors
-        walk_walls = [w for w in md["walls"] if w["maxY"] >= 0.4 and w["minY"] <= 2.0]
+        # 1. ALL 3D walking/Lidar colliders with full Y bounds (so 1.45m vents & 0.96m jumpable cover work 1:1!)
+        walk_walls = [w for w in md["walls"] if w["maxY"] >= 0.35]
         doors = md["doors"]
         self.num_walk_walls = len(walk_walls)
         self.num_doors = len(doors)
@@ -146,10 +196,12 @@ class VectorizedZombiesEnv:
 
         self.wcol_min_x = torch.tensor([w["minX"] for w in walk_walls] + [d["minX"] for d in doors], dtype=torch.float32, device=dev)
         self.wcol_max_x = torch.tensor([w["maxX"] for w in walk_walls] + [d["maxX"] for d in doors], dtype=torch.float32, device=dev)
+        self.wcol_min_y = torch.tensor([w["minY"] for w in walk_walls] + [d["minY"] for d in doors], dtype=torch.float32, device=dev)
+        self.wcol_max_y = torch.tensor([w["maxY"] for w in walk_walls] + [d["maxY"] for d in doors], dtype=torch.float32, device=dev)
         self.wcol_min_z = torch.tensor([w["minZ"] for w in walk_walls] + [d["minZ"] for d in doors], dtype=torch.float32, device=dev)
         self.wcol_max_z = torch.tensor([w["maxZ"] for w in walk_walls] + [d["maxZ"] for d in doors], dtype=torch.float32, device=dev)
 
-        # 2. Bullet-blocking 3D colliders (blocksBullets and maxY >= 0.4) + 4 doors
+        # 2. Bullet-blocking 3D colliders
         bul_walls = [w for w in md["walls"] if w.get("blocksBullets", True) and w["maxY"] >= 0.4]
         self.num_bul_walls = len(bul_walls)
         self.num_bul_cols = self.num_bul_walls + self.num_doors
@@ -161,34 +213,36 @@ class VectorizedZombiesEnv:
         self.bcol_min_z = torch.tensor([w["minZ"] for w in bul_walls] + [d["minZ"] for d in doors], dtype=torch.float32, device=dev)
         self.bcol_max_z = torch.tensor([w["maxZ"] for w in bul_walls] + [d["maxZ"] for d in doors], dtype=torch.float32, device=dev)
 
-        # 3. 12-Ray Lidar local direction cosines/sines (0°, 30°, ..., 330°)
+        # 3. 12-Ray Lidar cosines/sines (0°, 30°, ..., 330°)
         angles = torch.arange(12, dtype=torch.float32, device=dev) * (math.pi / 6.0)
-        self.lidar_cos = torch.cos(angles)  # [12]
-        self.lidar_sin = torch.sin(angles)  # [12]
+        self.lidar_cos = torch.cos(angles)
+        self.lidar_sin = torch.sin(angles)
 
-        # 4. 38-Node Bunker Nav Graph tables (1:1 from bunkerNavGraph.ts!)
+        # 4. 58-Node Bunker Nav Graph (used ONLY for authentic zombie pathfinding & spawn selection!)
         ng = md["navGraph"]
         self.num_nav_nodes = len(ng["nodes"])
         self.nav_x = torch.tensor([n["x"] for n in ng["nodes"]], dtype=torch.float32, device=dev)
         self.nav_z = torch.tensor([n["z"] for n in ng["nodes"]], dtype=torch.float32, device=dev)
-        self.nav_zone = torch.tensor([n["zoneIdx"] for n in ng["nodes"]], dtype=torch.long, device=dev)  # -1 for door nodes
-        self.nav_next_hop = torch.tensor(ng["nextHop"], dtype=torch.long, device=dev)  # [16, 38, 38]
-        self.nav_dist = torch.tensor(ng["dist"], dtype=torch.float32, device=dev)  # [16, 38, 38]
-        self.door_approach_a = torch.tensor([p[0] for p in ng["doorApproachNodes"]], dtype=torch.long, device=dev)
-        self.door_approach_b = torch.tensor([p[1] for p in ng["doorApproachNodes"]], dtype=torch.long, device=dev)
+        self.nav_zone = torch.tensor([n["zoneIdx"] for n in ng["nodes"]], dtype=torch.long, device=dev)
+        self.nav_next_hop = torch.tensor(ng["nextHop"], dtype=torch.long, device=dev)
 
-        # Zone-to-nav-node mask [NUM_ZONES, N] for nearest-node-in-zone lookup
         self.zone_node_mask = torch.zeros((NUM_ZONES, self.num_nav_nodes), dtype=torch.bool, device=dev)
         for z_idx in range(NUM_ZONES):
             for n_id in ng["zoneNodeIndices"][z_idx]:
                 self.zone_node_mask[z_idx, n_id] = True
 
-        # Safe random spawn points per zone (all non-door nav nodes!)
         non_door_mask = self.nav_zone >= 0
         self.spawn_pts_x = self.nav_x[non_door_mask].clone()
         self.spawn_pts_z = self.nav_z[non_door_mask].clone()
         self.spawn_pts_zone = self.nav_zone[non_door_mask].clone()
         self.num_spawn_pts = int(self.spawn_pts_x.numel())
+
+        # Corner trap anchors
+        self.trap_x = torch.tensor([c[0] for c in CORNER_TRAP_ANCHORS], dtype=torch.float32, device=dev)
+        self.trap_z = torch.tensor([c[1] for c in CORNER_TRAP_ANCHORS], dtype=torch.float32, device=dev)
+        self.trap_yaw = torch.tensor([c[2] for c in CORNER_TRAP_ANCHORS], dtype=torch.float32, device=dev)
+        self.trap_zone = torch.tensor([c[3] for c in CORNER_TRAP_ANCHORS], dtype=torch.long, device=dev)
+        self.num_traps = len(CORNER_TRAP_ANCHORS)
 
         # Door metadata
         self.door_x = torch.tensor([d["x"] for d in doors], dtype=torch.float32, device=dev)
@@ -197,7 +251,7 @@ class VectorizedZombiesEnv:
         self.door_zA = torch.tensor([ZONE_TO_IDX[d["connects"][0]] for d in doors], dtype=torch.long, device=dev)
         self.door_zB = torch.tensor([ZONE_TO_IDX[d["connects"][1]] for d in doors], dtype=torch.long, device=dev)
 
-        # Barrier inside spawn points (10 barriers) & Hellhound spawns (18 points)
+        # Barriers & Hellhound spawns
         barriers = md["barriers"]
         self.num_barriers = len(barriers)
         self.bar_spawn_x = torch.tensor([b["insidePos"]["x"] for b in barriers], dtype=torch.float32, device=dev)
@@ -210,7 +264,7 @@ class VectorizedZombiesEnv:
         self.hh_spawn_z = torch.tensor([h["z"] for h in hh_spawns], dtype=torch.float32, device=dev)
         self.hh_spawn_zone = torch.tensor([ZONE_TO_IDX[h["zone"]] for h in hh_spawns], dtype=torch.long, device=dev)
 
-        # Weapon catalog indexed 0..11
+        # Weapons catalog (16 v2.0 weapons)
         self.weapon_ids = list(md["weapons"].keys())
         self.weapon_id_to_idx = {wid: i for i, wid in enumerate(self.weapon_ids)}
         ws = [md["weapons"][wid] for wid in self.weapon_ids]
@@ -247,7 +301,6 @@ class VectorizedZombiesEnv:
         self.w_quality = torch.tensor([WEAPON_QUALITY_BASE.get(wid, 0.3) for wid in self.weapon_ids], dtype=torch.float32, device=dev)
         self.box_pool_idx = torch.tensor([self.weapon_id_to_idx[wid] for wid in md["mysteryBoxPool"]], dtype=torch.long, device=dev)
 
-        # Stage 1 & 2 randomized weapon pools (including v2.0 weapons!)
         self.s1_weapons = torch.tensor(
             [self.weapon_id_to_idx[w] for w in ["m1911", "m14", "mp40", "ak74u", "stg44", "stakeout", "ppsh41"]],
             dtype=torch.long,
@@ -259,126 +312,105 @@ class VectorizedZombiesEnv:
             device=dev,
         )
 
-        # Unified tactical interactables table (6-sector v2.0 Operation Overdrive):
-        #   kind codes: 0=door, 1=power, 2=perk, 3=pap, 4=wallbuy, 5=box, 6=armor_bench, 7=ammo_cache
-        obj_x, obj_z, obj_cost, obj_prio, obj_zone, obj_kind, obj_sub, obj_goal_node = [], [], [], [], [], [], [], []
-
-        def nearest_node_cpu(x: float, z: float, zone_idx: int) -> int:
-            best_i = 0
-            best_d2 = 1e18
-            for n in ng["nodes"]:
-                if n["zoneIdx"] != zone_idx:
-                    continue
-                d2 = (n["x"] - x) ** 2 + (n["z"] - z) ** 2
-                if d2 < best_d2:
-                    best_d2 = d2
-                    best_i = n["id"]
-            return best_i
+        # Interactables table (NO heuristic priorities — pure physical positions, reach & kind codes!)
+        # kind codes: 0=door, 1=power, 2=perk, 3=pap, 4=wallbuy, 5=box, 6=armor_bench, 7=ammo_cache
+        obj_x, obj_z, obj_cost, obj_zone, obj_kind, obj_sub, obj_reach, obj_pbonus = [], [], [], [], [], [], [], []
 
         for i, d in enumerate(doors):
             obj_x.append(d["x"])
             obj_z.append(d["z"])
             obj_cost.append(float(d["cost"]))
-            obj_prio.append(0.85)
             obj_zone.append(ZONE_TO_IDX[d["connects"][0]])
             obj_kind.append(0)
             obj_sub.append(i)
-            obj_goal_node.append(ng["doorApproachNodes"][i][0])
+            obj_reach.append(3.15)
+            obj_pbonus.append(0.0)
 
         ps = md["powerSwitch"]
-        ps_z = ZONE_TO_IDX[ps["zone"]]
         obj_x.append(ps["x"])
         obj_z.append(ps["z"])
         obj_cost.append(0.0)
-        obj_prio.append(1.0)
-        obj_zone.append(ps_z)
+        obj_zone.append(ZONE_TO_IDX[ps["zone"]])
         obj_kind.append(1)
         obj_sub.append(0)
-        obj_goal_node.append(nearest_node_cpu(ps["x"], ps["z"], ps_z))
+        obj_reach.append(2.85)
+        obj_pbonus.append(0.25)
 
-        perk_prios = {"juggernog": 0.96, "speed_cola": 0.82, "double_tap": 0.80, "quick_revive": 0.68, "stamin_up": 0.68}
         self.perk_req_power: list[bool] = []
         self.perk_bits: list[int] = []
         for pm in md["perkMachines"]:
             spec = md["perks"][pm["id"]]
-            z_idx = ZONE_TO_IDX[pm["zone"]]
             obj_x.append(pm["x"])
             obj_z.append(pm["z"])
             obj_cost.append(float(spec["cost"]))
-            obj_prio.append(perk_prios.get(pm["id"], 0.68))
-            obj_zone.append(z_idx)
+            obj_zone.append(ZONE_TO_IDX[pm["zone"]])
             obj_kind.append(2)
             obj_sub.append(PERK_BIT[pm["id"]])
-            obj_goal_node.append(nearest_node_cpu(pm["x"], pm["z"], z_idx))
+            obj_reach.append(2.85)
+            obj_pbonus.append(0.0)
             self.perk_req_power.append(bool(spec["requiresPower"]))
             self.perk_bits.append(PERK_BIT[pm["id"]])
 
         pap = md["packAPunch"]
-        pap_z = ZONE_TO_IDX[pap["zone"]]
         obj_x.append(pap["x"])
         obj_z.append(pap["z"])
         obj_cost.append(float(pap["cost"]))
-        obj_prio.append(0.95)
-        obj_zone.append(pap_z)
+        obj_zone.append(ZONE_TO_IDX[pap["zone"]])
         obj_kind.append(3)
         obj_sub.append(0)
-        obj_goal_node.append(nearest_node_cpu(pap["x"], pap["z"], pap_z))
+        obj_reach.append(3.10)
+        obj_pbonus.append(0.10)
 
         for wb in md["wallBuys"]:
-            z_idx = ZONE_TO_IDX[wb["zone"]]
             obj_x.append(wb["x"])
             obj_z.append(wb["z"])
             obj_cost.append(float(wb["cost"]))
-            obj_prio.append(0.78)
-            obj_zone.append(z_idx)
+            obj_zone.append(ZONE_TO_IDX[wb["zone"]])
             obj_kind.append(4)
             obj_sub.append(self.weapon_id_to_idx[wb["weaponId"]])
-            obj_goal_node.append(nearest_node_cpu(wb["x"], wb["z"], z_idx))
+            obj_reach.append(2.85)
+            obj_pbonus.append(0.0)
 
         for idx, pad in enumerate(md["mysteryBoxPads"]):
-            z_idx = ZONE_TO_IDX[pad["zone"]]
             obj_x.append(pad["x"])
             obj_z.append(pad["z"])
             obj_cost.append(950.0)
-            obj_prio.append(0.72)
-            obj_zone.append(z_idx)
+            obj_zone.append(ZONE_TO_IDX[pad["zone"]])
             obj_kind.append(5)
             obj_sub.append(idx)
-            obj_goal_node.append(nearest_node_cpu(pad["x"], pad["z"], z_idx))
+            obj_reach.append(3.05)
+            obj_pbonus.append(0.10)
 
         for idx, bench in enumerate(md.get("armorBenches", [])):
-            z_idx = ZONE_TO_IDX[bench["zone"]]
             obj_x.append(bench["x"])
             obj_z.append(bench["z"])
             obj_cost.append(ARMOR_REFILL_COST)
-            obj_prio.append(0.84)
-            obj_zone.append(z_idx)
+            obj_zone.append(ZONE_TO_IDX[bench["zone"]])
             obj_kind.append(6)
             obj_sub.append(idx)
-            obj_goal_node.append(nearest_node_cpu(bench["x"], bench["z"], z_idx))
+            obj_reach.append(2.85)
+            obj_pbonus.append(0.0)
 
         for idx, cache in enumerate(md.get("ammoCaches", [])):
-            z_idx = ZONE_TO_IDX[cache["zone"]]
             obj_x.append(cache["x"])
             obj_z.append(cache["z"])
             obj_cost.append(1000.0)
-            obj_prio.append(0.78)
-            obj_zone.append(z_idx)
+            obj_zone.append(ZONE_TO_IDX[cache["zone"]])
             obj_kind.append(7)
             obj_sub.append(idx)
-            obj_goal_node.append(nearest_node_cpu(cache["x"], cache["z"], z_idx))
+            obj_reach.append(2.85)
+            obj_pbonus.append(0.0)
 
         self.num_objs = len(obj_x)
         self.obj_x = torch.tensor(obj_x, dtype=torch.float32, device=dev)
         self.obj_z = torch.tensor(obj_z, dtype=torch.float32, device=dev)
         self.obj_cost = torch.tensor(obj_cost, dtype=torch.float32, device=dev)
-        self.obj_prio = torch.tensor(obj_prio, dtype=torch.float32, device=dev)
         self.obj_zone = torch.tensor(obj_zone, dtype=torch.long, device=dev)
         self.obj_kind = torch.tensor(obj_kind, dtype=torch.long, device=dev)
         self.obj_sub = torch.tensor(obj_sub, dtype=torch.long, device=dev)
-        self.obj_goal_node = torch.tensor(obj_goal_node, dtype=torch.long, device=dev)
+        self.obj_reach = torch.tensor(obj_reach, dtype=torch.float32, device=dev)
+        self.obj_pbonus = torch.tensor(obj_pbonus, dtype=torch.float32, device=dev)
 
-        # Precomputed masks for zero-loop vectorized `_compute_obj_availability()` [N_OBJ]
         self.obj_is_door = self.obj_kind == 0
         self.obj_is_power = self.obj_kind == 1
         self.obj_is_perk = self.obj_kind == 2
@@ -395,12 +427,16 @@ class VectorizedZombiesEnv:
         for p_i in range(len(self.perk_bits)):
             self.obj_perk_req_pow[perk_start + p_i] = self.perk_req_power[p_i]
             self.obj_is_qr[perk_start + p_i] = self.perk_bits[p_i] == PERK_BIT["quick_revive"]
+
         self.door_bits = torch.tensor([1 << i for i in range(self.num_doors)], dtype=torch.long, device=dev)
         self.row_idx = torch.arange(self.B, dtype=torch.long, device=dev)
 
     # ========================================================================
-    # 3-Tier Pack-a-Punch Weapon Stat Helpers (1:1 with src/config/weapons.ts)
+    # Monotonic Weapon Power & 3-Tier PaP Stat Helpers (1:1 with Sensors.ts & weapons.ts)
     # ========================================================================
+
+    def _w_power(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
+        return (self.w_quality[w_idx] * 0.70 + tier.clamp(0, 3).float() * 0.10).clamp(0.0, 1.0)
 
     def _w_mag_max(self, w_idx: torch.Tensor, tier: torch.Tensor) -> torch.Tensor:
         base = self.w_mag[w_idx]
@@ -445,8 +481,23 @@ class VectorizedZombiesEnv:
         std_cost = torch.where(tier <= 0, 1000.0, torch.where(tier == 1, 2500.0, torch.where(tier == 2, 3500.0, 4500.0)))
         return torch.where(is_w, w_cost, std_cost)
 
+    def _eye_y(self) -> torch.Tensor:
+        off = torch.where(
+            self.is_sliding,
+            torch.full_like(self.py, PLAYER_SLIDE_EYE_OFFSET),
+            torch.where(self.is_crouching, torch.full_like(self.py, PLAYER_CROUCH_EYE_OFFSET), torch.full_like(self.py, PLAYER_EYE_OFFSET)),
+        )
+        return self.py + off
+
+    def _player_height(self) -> torch.Tensor:
+        return torch.where(
+            self.is_sliding,
+            torch.full_like(self.py, SLIDE_HEIGHT),
+            torch.where(self.is_crouching, torch.full_like(self.py, CROUCH_HEIGHT), torch.full_like(self.py, STANDING_HEIGHT)),
+        )
+
     # ========================================================================
-    # Full Reset & Partial Per-Env Auto-Reset (Curriculum + Domain Randomization)
+    # Reset & Adversarial Corner-Trap Curriculum
     # ========================================================================
 
     def reset(self, seed: int | None = None, stage: int | None = None) -> torch.Tensor:
@@ -460,21 +511,35 @@ class VectorizedZombiesEnv:
         B = self.B
         dev = self.device
 
-        # Allocate all state tensors once, then initialize all B envs via reset_mask
         self.px = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.py = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pz = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.prev_px = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.prev_pz = torch.zeros(B, dtype=torch.float32, device=dev)
         self.yaw = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pitch = torch.zeros(B, dtype=torch.float32, device=dev)
         self.vx = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.vy = torch.zeros(B, dtype=torch.float32, device=dev)
         self.vz = torch.zeros(B, dtype=torch.float32, device=dev)
         self.stuck_level = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.prev_cmd_mag = torch.zeros(B, dtype=torch.float32, device=dev)
+
+        # Full human stance & movement state
+        self.is_grounded = torch.ones(B, dtype=torch.bool, device=dev)
+        self.is_sprinting = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.is_crouching = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.is_sliding = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.slide_timer = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.slide_cd = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.slide_dir_x = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.slide_dir_z = torch.full((B,), -1.0, dtype=torch.float32, device=dev)
+        self.phd_blast_used = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.prev_jump = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.prev_crouch = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.prev_sprint = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.prev_monkey = torch.zeros(B, dtype=torch.bool, device=dev)
 
         self.hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.max_hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.armor = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.hit_grace_t = torch.zeros(B, dtype=torch.float32, device=dev)
         self.stamina = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.max_stamina = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         self.sprint_exhausted = torch.zeros(B, dtype=torch.bool, device=dev)
@@ -484,8 +549,9 @@ class VectorizedZombiesEnv:
         self.total_points = torch.full((B,), 500.0, dtype=torch.float32, device=dev)
         self.done = torch.zeros(B, dtype=torch.bool, device=dev)
         self.ep_steps = torch.zeros(B, dtype=torch.long, device=dev)
+        self.is_trap_ep = torch.zeros(B, dtype=torch.bool, device=dev)
 
-        # Weapons (2 active slots + 3-tier Pack-a-Punch 0..3)
+        # Weapons (2 active slots + 3-tier Pack-a-Punch)
         self.w_idx = torch.zeros(B, dtype=torch.long, device=dev)
         self.w_pap_tier = torch.zeros(B, dtype=torch.long, device=dev)
         self.w2_idx = torch.full((B,), -1, dtype=torch.long, device=dev)
@@ -494,7 +560,7 @@ class VectorizedZombiesEnv:
         self.reserve = torch.zeros(B, dtype=torch.float32, device=dev)
         self.w2_mag = torch.zeros(B, dtype=torch.float32, device=dev)
         self.w2_res = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.best_weapon_tier = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.best_weapon_power = torch.zeros(B, dtype=torch.float32, device=dev)
 
         self.reload_t = torch.zeros(B, dtype=torch.float32, device=dev)
         self.fire_cd = torch.zeros(B, dtype=torch.float32, device=dev)
@@ -504,6 +570,12 @@ class VectorizedZombiesEnv:
         self.switch_cd = torch.zeros(B, dtype=torch.float32, device=dev)
         self.grenades = torch.full((B,), 2.0, dtype=torch.float32, device=dev)
 
+        # Monkey Bombs
+        self.monkey_bombs = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.monkey_timer = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.monkey_x = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.monkey_z = torch.zeros(B, dtype=torch.float32, device=dev)
+
         # World progression + Box/PaP state machines
         self.perks_mask = torch.zeros(B, dtype=torch.long, device=dev)
         self.qr_uses = torch.zeros(B, dtype=torch.long, device=dev)
@@ -511,19 +583,19 @@ class VectorizedZombiesEnv:
         self.zones_unlocked = torch.zeros((B, NUM_ZONES), dtype=torch.bool, device=dev)
         self.power_on = torch.zeros(B, dtype=torch.bool, device=dev)
         self.active_box_pad = torch.zeros(B, dtype=torch.long, device=dev)
-        self.box_state = torch.zeros(B, dtype=torch.long, device=dev)  # 0=idle, 1=rolling, 2=ready
+        self.box_state = torch.zeros(B, dtype=torch.long, device=dev)
         self.box_timer = torch.zeros(B, dtype=torch.float32, device=dev)
         self.box_rolled_w = torch.zeros(B, dtype=torch.long, device=dev)
-        self.pap_state = torch.zeros(B, dtype=torch.long, device=dev)  # 0=idle, 1=upgrading, 2=ready
+        self.pap_state = torch.zeros(B, dtype=torch.long, device=dev)
         self.pap_timer = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pap_stored_w = torch.zeros(B, dtype=torch.long, device=dev)
         self.pap_stored_tier = torch.zeros(B, dtype=torch.long, device=dev)
 
-        # Round & Zombies [B, MAX_ZOMBIES] (including Panzer Soldat=1, Tesla Abomination=2)
+        # Round & Zombies
         self.round_num = torch.ones(B, dtype=torch.long, device=dev)
         self.z_to_spawn = torch.full((B,), 6, dtype=torch.long, device=dev)
         self.brutes_to_spawn = torch.zeros(B, dtype=torch.long, device=dev)
-        self.boss_to_spawn = torch.zeros(B, dtype=torch.long, device=dev)  # 0=none, 1=panzer, 2=tesla
+        self.boss_to_spawn = torch.zeros(B, dtype=torch.long, device=dev)
         self.spawn_cd = torch.full((B,), 0.8, dtype=torch.float32, device=dev)
         self.between_round_t = torch.zeros(B, dtype=torch.float32, device=dev)
 
@@ -532,19 +604,22 @@ class VectorizedZombiesEnv:
         self.z_z = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_vx = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_vz = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
+        self.z_kb_x = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
+        self.z_kb_z = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_hp = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_max_hp = torch.full((B, MAX_ZOMBIES), 150.0, dtype=torch.float32, device=dev)
         self.z_speed = torch.full((B, MAX_ZOMBIES), 1.85, dtype=torch.float32, device=dev)
         self.z_head_y = torch.full((B, MAX_ZOMBIES), 1.64, dtype=torch.float32, device=dev)
+        self.z_height = torch.full((B, MAX_ZOMBIES), 1.78, dtype=torch.float32, device=dev)
         self.z_radius = torch.full((B, MAX_ZOMBIES), 0.36, dtype=torch.float32, device=dev)
         self.z_atk_dmg = torch.full((B, MAX_ZOMBIES), 45.0, dtype=torch.float32, device=dev)
         self.z_atk_rng = torch.full((B, MAX_ZOMBIES), 1.52, dtype=torch.float32, device=dev)
         self.z_atk_cd = torch.zeros((B, MAX_ZOMBIES), dtype=torch.float32, device=dev)
         self.z_is_hound = torch.zeros((B, MAX_ZOMBIES), dtype=torch.bool, device=dev)
         self.z_is_brute = torch.zeros((B, MAX_ZOMBIES), dtype=torch.bool, device=dev)
-        self.z_is_boss = torch.zeros((B, MAX_ZOMBIES), dtype=torch.long, device=dev)  # 0/1/2
+        self.z_is_boss = torch.zeros((B, MAX_ZOMBIES), dtype=torch.long, device=dev)
 
-        # Power-Ups [B, MAX_POWERUPS]
+        # Power-Ups
         self.pu_active = torch.zeros((B, MAX_POWERUPS), dtype=torch.bool, device=dev)
         self.pu_x = torch.zeros((B, MAX_POWERUPS), dtype=torch.float32, device=dev)
         self.pu_z = torch.zeros((B, MAX_POWERUPS), dtype=torch.float32, device=dev)
@@ -553,7 +628,7 @@ class VectorizedZombiesEnv:
         self.insta_kill_t = torch.zeros(B, dtype=torch.float32, device=dev)
         self.double_pts_t = torch.zeros(B, dtype=torch.float32, device=dev)
 
-        # Behavioral telemetry + potential-based shaping trackers
+        # Telemetry
         self.survival_t = torch.zeros(B, dtype=torch.float32, device=dev)
         self.kills = torch.zeros(B, dtype=torch.float32, device=dev)
         self.headshots = torch.zeros(B, dtype=torch.float32, device=dev)
@@ -565,8 +640,14 @@ class VectorizedZombiesEnv:
         self.doors_opened_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.perks_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.weapons_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.downgrades_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pap_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.armor_bought_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.slides_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.phd_blasts_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.monkeys_used_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.jumps_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.vent_passes_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.boss_kills = torch.zeros(B, dtype=torch.float32, device=dev)
         self.pu_collected_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
         self.kite_good_ticks = torch.zeros(B, dtype=torch.float32, device=dev)
@@ -577,27 +658,17 @@ class VectorizedZombiesEnv:
         self.total_reloads = torch.zeros(B, dtype=torch.float32, device=dev)
         self.reload_start_safe = torch.zeros(B, dtype=torch.bool, device=dev)
         self.reload_start_low = torch.zeros(B, dtype=torch.bool, device=dev)
+        self.last_zone_idx = torch.zeros(B, dtype=torch.long, device=dev)
 
-        # Potential-based objective shaping & loop-coverage ring buffer (last 8 visited 3m cells)
-        self.prev_obj_dist = torch.full((B,), 32.0, dtype=torch.float32, device=dev)
-        self.prev_obj_idx = torch.full((B,), -1, dtype=torch.long, device=dev)
-        self.recent_cells = torch.full((B, 8), -1, dtype=torch.long, device=dev)
-        self.recent_cell_ptr = torch.zeros(B, dtype=torch.long, device=dev)
-
-        # Cached sensor outputs for privileged state & shaping
+        # Cached sensor summaries
         self.last_best_head_align = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.last_z1_los = torch.zeros(B, dtype=torch.float32, device=dev)
-        self.last_lidar_open = torch.full((B,), 12.0, dtype=torch.float32, device=dev)
+        self.last_has_prompt = torch.zeros(B, dtype=torch.float32, device=dev)
+        self.last_prompt_afford = torch.zeros(B, dtype=torch.float32, device=dev)
 
-        all_mask = torch.ones(B, dtype=torch.bool, device=dev)
-        self.reset_mask(all_mask)
+        self.reset_mask(torch.ones(B, dtype=torch.bool, device=dev))
         return self.get_sensors()
 
     def reset_mask(self, mask: torch.Tensor) -> None:
-        """
-        Resets ONLY environments where `mask == True` on GPU with ZERO host sync!
-        Applies stage-specific domain randomization (Stage 1 / 2 / 3) or exact Round 1 (Stage 0).
-        """
         if not mask.any():
             return
 
@@ -606,7 +677,6 @@ class VectorizedZombiesEnv:
         sp = self.map_data["playerSpawn"]
         m1911 = self.weapon_id_to_idx["m1911"]
 
-        # Default authentic Round 1 state
         new_px = torch.full((B,), float(sp["x"]), dtype=torch.float32, device=dev)
         new_pz = torch.full((B,), float(sp["z"]), dtype=torch.float32, device=dev)
         new_yaw = torch.full((B,), float(self.map_data["playerSpawnYaw"]), dtype=torch.float32, device=dev)
@@ -625,144 +695,144 @@ class VectorizedZombiesEnv:
         new_max_hp = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
         new_armor = torch.zeros(B, dtype=torch.float32, device=dev)
         new_max_stam = torch.full((B,), 100.0, dtype=torch.float32, device=dev)
+        new_monkeys = torch.zeros(B, dtype=torch.float32, device=dev)
+        new_trap = torch.zeros(B, dtype=torch.bool, device=dev)
 
-        if self.stage == 1:
-            # Stage 1: Precision marksmanship, headshots, reload timing, melee, zero wall-shooting across all 6 sectors
-            open_roll = torch.rand(B, device=dev)
-            new_doors[:, 0] = open_roll > 0.45
-            new_doors[:, 1] = open_roll > 0.65
-            new_doors[:, 2] = open_roll > 0.75
-            if self.num_doors >= 6:
-                new_doors[:, 4] = new_doors[:, 2] & (open_roll > 0.82)
-                new_doors[:, 5] = new_doors[:, 0] & (open_roll > 0.86)
+        if self.stage in (1, 2, 3):
+            mode_r = torch.rand(B, device=dev)
+            if self.stage == 1:
+                # 25% Adversarial Corner-Traps, 55% multi-sector combat/mechanics, 20% authentic R1
+                trap_m = mode_r < 0.25
+                warm_m = (mode_r >= 0.25) & (mode_r < 0.80)
+            elif self.stage == 2:
+                # 22% Adversarial Corner-Traps, 33% Mid/Late-Game Boss & Economy starts, 45% Authentic R1!
+                trap_m = mode_r < 0.22
+                warm_m = (mode_r >= 0.22) & (mode_r < 0.55)
+            else:
+                # Stage 3 Polish: 15% Adversarial Corner-Traps, 20% Late-Game R8-20 Chaos, 65% Authentic R1!
+                trap_m = mode_r < 0.15
+                warm_m = (mode_r >= 0.15) & (mode_r < 0.35)
 
-            z_un = self._compute_unlocked_zones(new_doors)
-            node_ok = z_un[:, self.spawn_pts_zone].float()
-            sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
-            new_px = self.spawn_pts_x[sp_idx]
-            new_pz = self.spawn_pts_z[sp_idx]
-            new_yaw = (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi
+            new_trap = trap_m
+            non_r1 = trap_m | warm_m
 
-            w_pick = self.s1_weapons[torch.randint(0, len(self.s1_weapons), (B,), device=dev)]
-            new_w_idx = w_pick
-            r_roll = torch.rand(B, device=dev)
-            new_round = torch.where(
-                r_roll < 0.15,
-                torch.full((B,), 5, dtype=torch.long, device=dev),
-                torch.randint(1, 4, (B,), device=dev),
-            )
-            new_z_to_spawn = torch.where(new_round == 5, torch.full((B,), 9, dtype=torch.long, device=dev), 6 + new_round * 3)
-            new_points = torch.randint(500, 1800, (B,), device=dev).float()
-
-        elif self.stage == 2:
-            # Stage 2: High-density 6-sector horde kiting, circular training loops, sprinters, Hellhounds & Panzer Boss!
-            d_roll = torch.rand((B, self.num_doors), device=dev)
-            new_doors[:, 0] = d_roll[:, 0] < 0.72
-            new_doors[:, 1] = d_roll[:, 1] < 0.62
-            new_doors[:, 2] = new_doors[:, 0] & (d_roll[:, 2] < 0.68)
-            new_doors[:, 3] = new_doors[:, 1] & (d_roll[:, 3] < 0.65)
-            if self.num_doors >= 6:
-                gen_ok = new_doors[:, 2] | new_doors[:, 3]
-                new_doors[:, 4] = gen_ok & (d_roll[:, 4] < 0.65)  # North Reactor Yard
-                new_doors[:, 5] = new_doors[:, 0] & (d_roll[:, 5] < 0.60)  # Containment Lab
-
-            z_un = self._compute_unlocked_zones(new_doors)
-            node_ok = z_un[:, self.spawn_pts_zone].float()
-            sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
-            new_px = self.spawn_pts_x[sp_idx]
-            new_pz = self.spawn_pts_z[sp_idx]
-            new_yaw = (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi
-
-            new_w_idx = self.s2_weapons[torch.randint(0, len(self.s2_weapons), (B,), device=dev)]
-            pap_r = torch.rand(B, device=dev)
-            new_w_pap_tier = torch.where(pap_r < 0.12, torch.full((B,), 2, dtype=torch.long, device=dev), torch.where(pap_r < 0.35, torch.ones(B, dtype=torch.long, device=dev), torch.zeros(B, dtype=torch.long, device=dev)))
-            new_w2_idx = self.s1_weapons[torch.randint(0, len(self.s1_weapons), (B,), device=dev)]
-            new_round = torch.randint(3, 13, (B,), device=dev)  # Rounds 3..12 (Hounds R5/10, Panzer R8, Tesla R12!)
-            is_dog = (new_round % 5) == 0
-            new_z_to_spawn = torch.where(is_dog, torch.full((B,), 10, dtype=torch.long, device=dev), 14 + (new_round - 3) * 5)
-            got_jug = torch.rand(B, device=dev) < 0.60
-            got_stam = torch.rand(B, device=dev) < 0.40
-            got_dsh = torch.rand(B, device=dev) < 0.35
-            new_perks = torch.where(got_jug, new_perks | PERK_BIT["juggernog"], new_perks)
-            new_perks = torch.where(got_stam, new_perks | PERK_BIT["stamin_up"], new_perks)
-            new_perks = torch.where(got_dsh, new_perks | PERK_BIT["deadshot"], new_perks)
-            new_max_hp = torch.where(got_jug, torch.full_like(new_max_hp, 250.0), new_max_hp)
-            new_max_stam = torch.where(got_stam, torch.full_like(new_max_stam, 200.0), new_max_stam)
-            new_armor = torch.where(torch.rand(B, device=dev) < 0.55, torch.full_like(new_armor, MAX_PLAYER_ARMOR), new_armor)
-            new_power = z_un[:, 3] & (torch.rand(B, device=dev) < 0.65)
-            new_points = torch.randint(1000, 6000, (B,), device=dev).float()
-
-        elif self.stage == 3:
-            # Stage 3: Full 6-sector Operation Overdrive macro-progression!
-            # 60% authentic Round 1 match start (exact browser match!),
-            # 40% randomized mid/late-game progression starts (R4..20, all 6 sectors, Armor, 8 Perks, 3-Tier PaP, Bosses)
-            warm = torch.rand(B, device=dev) < 0.40
-
+            # Authentic R1 jitter
             r1_px = float(sp["x"]) + (torch.rand(B, device=dev) - 0.5) * 1.2
             r1_pz = float(sp["z"]) + (torch.rand(B, device=dev) - 0.5) * 1.2
             r1_yaw = (torch.rand(B, device=dev) - 0.5) * 0.6
 
+            # Randomized multi-sector doors for warm/trap envs
             d_roll = torch.rand((B, self.num_doors), device=dev)
             w_doors = torch.zeros_like(new_doors)
             w_doors[:, 0] = d_roll[:, 0] < 0.78
-            w_doors[:, 1] = d_roll[:, 1] < 0.55
-            w_doors[:, 2] = w_doors[:, 0] & (d_roll[:, 2] < 0.68)
-            w_doors[:, 3] = w_doors[:, 1] & (d_roll[:, 3] < 0.58)
+            w_doors[:, 1] = d_roll[:, 1] < 0.65
+            w_doors[:, 2] = w_doors[:, 0] & (d_roll[:, 2] < 0.72)
+            w_doors[:, 3] = w_doors[:, 1] & (d_roll[:, 3] < 0.65)
             if self.num_doors >= 6:
                 gen_ok = w_doors[:, 2] | w_doors[:, 3]
-                w_doors[:, 4] = gen_ok & (d_roll[:, 4] < 0.62)  # North Reactor Yard
-                w_doors[:, 5] = w_doors[:, 0] & (d_roll[:, 5] < 0.58)  # Containment Lab
-            new_doors = torch.where(warm[:, None], w_doors, new_doors)
+                w_doors[:, 4] = gen_ok & (d_roll[:, 4] < 0.68)
+                w_doors[:, 5] = w_doors[:, 0] & (d_roll[:, 5] < 0.65)
+            new_doors = torch.where(non_r1[:, None], w_doors, new_doors)
 
             z_un = self._compute_unlocked_zones(new_doors)
             node_ok = z_un[:, self.spawn_pts_zone].float()
             sp_idx = (torch.rand((B, self.num_spawn_pts), device=dev) * node_ok).argmax(dim=1)
-            new_px = torch.where(warm, self.spawn_pts_x[sp_idx], r1_px)
-            new_pz = torch.where(warm, self.spawn_pts_z[sp_idx], r1_pz)
-            new_yaw = torch.where(warm, (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi, r1_yaw)
+            warm_px = self.spawn_pts_x[sp_idx]
+            warm_pz = self.spawn_pts_z[sp_idx]
+            warm_yaw = (torch.rand(B, device=dev) * 2.0 - 1.0) * math.pi
 
-            w_w_idx = self.s2_weapons[torch.randint(0, len(self.s2_weapons), (B,), device=dev)]
-            new_w_idx = torch.where(warm, w_w_idx, new_w_idx)
+            # Corner-Trap anchor selection (only from unlocked zones!)
+            trap_ok = z_un[:, self.trap_zone].float()
+            t_idx = (torch.rand((B, self.num_traps), device=dev) * trap_ok).argmax(dim=1)
+            tr_px = self.trap_x[t_idx]
+            tr_pz = self.trap_z[t_idx]
+            tr_yaw = self.trap_yaw[t_idx] + (torch.rand(B, device=dev) - 0.5) * 0.5
+
+            new_px = torch.where(trap_m, tr_px, torch.where(warm_m, warm_px, r1_px))
+            new_pz = torch.where(trap_m, tr_pz, torch.where(warm_m, warm_pz, r1_pz))
+            new_yaw = torch.where(trap_m, tr_yaw, torch.where(warm_m, warm_yaw, r1_yaw))
+
+            w_pool = self.s1_weapons if self.stage == 1 else self.s2_weapons
+            w_pick = w_pool[torch.randint(0, len(w_pool), (B,), device=dev)]
+            new_w_idx = torch.where(non_r1, w_pick, new_w_idx)
             pap_r = torch.rand(B, device=dev)
-            w_tier = torch.where(pap_r < 0.14, torch.full((B,), 2, dtype=torch.long, device=dev), torch.where(pap_r < 0.42, torch.ones(B, dtype=torch.long, device=dev), torch.zeros(B, dtype=torch.long, device=dev)))
-            new_w_pap_tier = torch.where(warm, w_tier, new_w_pap_tier)
-            new_w2_idx = torch.where(warm, torch.full((B,), m1911, dtype=torch.long, device=dev), new_w2_idx)
-            w_round = torch.randint(4, 21, (B,), device=dev)
-            new_round = torch.where(warm, w_round, new_round)
+            w_tier = torch.where(
+                pap_r < 0.14,
+                torch.full((B,), 2, dtype=torch.long, device=dev),
+                torch.where(pap_r < 0.42, torch.ones(B, dtype=torch.long, device=dev), torch.zeros(B, dtype=torch.long, device=dev)),
+            )
+            if self.stage == 1:
+                w_tier = torch.zeros(B, dtype=torch.long, device=dev)
+            new_w_pap_tier = torch.where(non_r1, w_tier, new_w_pap_tier)
+            new_w2_idx = torch.where(non_r1, self.s1_weapons[torch.randint(0, len(self.s1_weapons), (B,), device=dev)], new_w2_idx)
+
+            r_hi = 7 if self.stage == 1 else 21
+            r_lo = 2 if self.stage == 1 else 4
+            w_round = torch.randint(r_lo, r_hi, (B,), device=dev)
+            new_round = torch.where(non_r1, w_round, new_round)
             is_dog = (new_round >= 5) & ((new_round % 5) == 0)
-            w_zcnt = torch.where(is_dog, (6 + (new_round // 5) * 3).clamp(max=18), (24 + (new_round - 4) * 5).clamp(max=60))
-            new_z_to_spawn = torch.where(warm, w_zcnt, new_z_to_spawn)
+            w_zcnt = torch.where(is_dog, (6 + (new_round // 5) * 3).clamp(max=18), (18 + (new_round - 2) * 5).clamp(max=60))
+            new_z_to_spawn = torch.where(non_r1, w_zcnt, new_z_to_spawn)
 
-            w_power = warm & z_un[:, 3] & (torch.rand(B, device=dev) < 0.65)
+            w_power = non_r1 & z_un[:, 3] & (torch.rand(B, device=dev) < 0.70)
             new_power = w_power
-            w_jug = warm & w_power & (torch.rand(B, device=dev) < 0.55)
-            w_spd = warm & w_power & (torch.rand(B, device=dev) < 0.35)
-            w_dsh = warm & w_power & (torch.rand(B, device=dev) < 0.35)
-            w_dt2 = warm & w_power & (torch.rand(B, device=dev) < 0.35)
-            new_perks = torch.where(w_jug, new_perks | PERK_BIT["juggernog"], new_perks)
-            new_perks = torch.where(w_spd, new_perks | PERK_BIT["speed_cola"], new_perks)
-            new_perks = torch.where(w_dsh, new_perks | PERK_BIT["deadshot"], new_perks)
-            new_perks = torch.where(w_dt2, new_perks | PERK_BIT["double_tap"], new_perks)
-            new_max_hp = torch.where(w_jug, torch.full_like(new_max_hp, 250.0), new_max_hp)
-            new_armor = torch.where(warm & (torch.rand(B, device=dev) < 0.55), torch.full_like(new_armor, MAX_PLAYER_ARMOR), new_armor)
-            new_points = torch.where(warm, torch.randint(1500, 14500, (B,), device=dev).float(), new_points)
 
-        # Apply masked updates
+            # Give realistic perks + Armor + PhD Slider + Monkey Bombs in warm & corner-trap starts!
+            got_jug = non_r1 & (torch.rand(B, device=dev) < torch.where(trap_m, 0.85, 0.60))
+            got_stam = non_r1 & (torch.rand(B, device=dev) < 0.55)
+            got_phd = non_r1 & (torch.rand(B, device=dev) < torch.where(trap_m, 0.55, 0.35))
+            got_spd = non_r1 & (torch.rand(B, device=dev) < 0.40)
+            got_dsh = non_r1 & (torch.rand(B, device=dev) < 0.40)
+            got_dt2 = non_r1 & (torch.rand(B, device=dev) < 0.40)
+            new_perks = torch.where(got_jug, new_perks | PERK_BIT["juggernog"], new_perks)
+            new_perks = torch.where(got_stam, new_perks | PERK_BIT["stamin_up"], new_perks)
+            new_perks = torch.where(got_phd, new_perks | PERK_BIT["phd_slider"], new_perks)
+            new_perks = torch.where(got_spd, new_perks | PERK_BIT["speed_cola"], new_perks)
+            new_perks = torch.where(got_dsh, new_perks | PERK_BIT["deadshot"], new_perks)
+            new_perks = torch.where(got_dt2, new_perks | PERK_BIT["double_tap"], new_perks)
+            new_max_hp = torch.where(got_jug, torch.full_like(new_max_hp, 250.0), new_max_hp)
+            new_max_stam = torch.where(got_stam, torch.full_like(new_max_stam, 200.0), new_max_stam)
+            new_armor = torch.where(
+                non_r1 & (torch.rand(B, device=dev) < torch.where(trap_m, 0.85, 0.55)),
+                torch.full_like(new_armor, MAX_PLAYER_ARMOR),
+                new_armor,
+            )
+            new_monkeys = torch.where(
+                non_r1 & (torch.rand(B, device=dev) < torch.where(trap_m, 0.50, 0.25)),
+                torch.randint(1, 3, (B,), device=dev).float(),
+                new_monkeys,
+            )
+            pts_hi = 4500 if self.stage == 1 else 18000
+            new_points = torch.where(non_r1, torch.randint(1200, pts_hi, (B,), device=dev).float(), new_points)
+
+        # Apply masked state updates
         new_zones = self._compute_unlocked_zones(new_doors)
         self.px = torch.where(mask, new_px, self.px)
+        self.py = torch.where(mask, torch.zeros_like(self.py), self.py)
         self.pz = torch.where(mask, new_pz, self.pz)
-        self.prev_px = torch.where(mask, new_px, self.prev_px)
-        self.prev_pz = torch.where(mask, new_pz, self.prev_pz)
         self.yaw = torch.where(mask, new_yaw, self.yaw)
         self.pitch = torch.where(mask, new_pitch, self.pitch)
         self.vx = torch.where(mask, torch.zeros_like(self.vx), self.vx)
+        self.vy = torch.where(mask, torch.zeros_like(self.vy), self.vy)
         self.vz = torch.where(mask, torch.zeros_like(self.vz), self.vz)
         self.stuck_level = torch.where(mask, torch.zeros_like(self.stuck_level), self.stuck_level)
-        self.prev_cmd_mag = torch.where(mask, torch.zeros_like(self.prev_cmd_mag), self.prev_cmd_mag)
+
+        self.is_grounded = torch.where(mask, torch.ones_like(self.is_grounded), self.is_grounded)
+        self.is_sprinting = torch.where(mask, torch.zeros_like(self.is_sprinting), self.is_sprinting)
+        self.is_crouching = torch.where(mask, torch.zeros_like(self.is_crouching), self.is_crouching)
+        self.is_sliding = torch.where(mask, torch.zeros_like(self.is_sliding), self.is_sliding)
+        self.slide_timer = torch.where(mask, torch.zeros_like(self.slide_timer), self.slide_timer)
+        self.slide_cd = torch.where(mask, torch.zeros_like(self.slide_cd), self.slide_cd)
+        self.phd_blast_used = torch.where(mask, torch.zeros_like(self.phd_blast_used), self.phd_blast_used)
+        self.prev_jump = torch.where(mask, torch.zeros_like(self.prev_jump), self.prev_jump)
+        self.prev_crouch = torch.where(mask, torch.zeros_like(self.prev_crouch), self.prev_crouch)
+        self.prev_sprint = torch.where(mask, torch.zeros_like(self.prev_sprint), self.prev_sprint)
+        self.prev_monkey = torch.where(mask, torch.zeros_like(self.prev_monkey), self.prev_monkey)
 
         self.max_hp = torch.where(mask, new_max_hp, self.max_hp)
         self.hp = torch.where(mask, new_max_hp, self.hp)
         self.armor = torch.where(mask, new_armor, self.armor)
+        self.hit_grace_t = torch.where(mask, torch.zeros_like(self.hit_grace_t), self.hit_grace_t)
         self.max_stamina = torch.where(mask, new_max_stam, self.max_stamina)
         self.stamina = torch.where(mask, new_max_stam, self.stamina)
         self.sprint_exhausted = torch.where(mask, torch.zeros_like(self.sprint_exhausted), self.sprint_exhausted)
@@ -772,19 +842,18 @@ class VectorizedZombiesEnv:
         self.total_points = torch.where(mask, new_points, self.total_points)
         self.done = torch.where(mask, torch.zeros_like(self.done), self.done)
         self.ep_steps = torch.where(mask, torch.zeros_like(self.ep_steps), self.ep_steps)
+        self.is_trap_ep = torch.where(mask, new_trap, self.is_trap_ep)
 
         self.w_idx = torch.where(mask, new_w_idx, self.w_idx)
         self.w_pap_tier = torch.where(mask, new_w_pap_tier, self.w_pap_tier)
         self.w2_idx = torch.where(mask, new_w2_idx, self.w2_idx)
         self.w2_pap_tier = torch.where(mask, new_w2_pap_tier, self.w2_pap_tier)
-        new_mag = self._w_mag_max(new_w_idx, new_w_pap_tier)
-        new_res = self._w_res_max(new_w_idx, new_w_pap_tier)
-        self.mag = torch.where(mask, new_mag, self.mag)
-        self.reserve = torch.where(mask, new_res, self.reserve)
+        self.mag = torch.where(mask, self._w_mag_max(new_w_idx, new_w_pap_tier), self.mag)
+        self.reserve = torch.where(mask, self._w_res_max(new_w_idx, new_w_pap_tier), self.reserve)
         safe_w2 = new_w2_idx.clamp(min=0)
         self.w2_mag = torch.where(mask, torch.where(new_w2_idx >= 0, self.w_mag[safe_w2], torch.zeros_like(self.w2_mag)), self.w2_mag)
         self.w2_res = torch.where(mask, torch.where(new_w2_idx >= 0, self.w_res[safe_w2], torch.zeros_like(self.w2_res)), self.w2_res)
-        self.best_weapon_tier = torch.where(mask, (self.w_quality[new_w_idx] + (new_w_pap_tier > 0).float() * 0.25).clamp(max=1.0), self.best_weapon_tier)
+        self.best_weapon_power = torch.where(mask, self._w_power(new_w_idx, new_w_pap_tier), self.best_weapon_power)
 
         self.reload_t = torch.where(mask, torch.zeros_like(self.reload_t), self.reload_t)
         self.reload_start_safe = torch.where(mask, torch.zeros_like(self.reload_start_safe), self.reload_start_safe)
@@ -795,6 +864,8 @@ class VectorizedZombiesEnv:
         self.grenade_cd = torch.where(mask, torch.zeros_like(self.grenade_cd), self.grenade_cd)
         self.switch_cd = torch.where(mask, torch.zeros_like(self.switch_cd), self.switch_cd)
         self.grenades = torch.where(mask, torch.full_like(self.grenades, 2.0), self.grenades)
+        self.monkey_bombs = torch.where(mask, new_monkeys, self.monkey_bombs)
+        self.monkey_timer = torch.where(mask, torch.zeros_like(self.monkey_timer), self.monkey_timer)
 
         self.perks_mask = torch.where(mask, new_perks, self.perks_mask)
         self.qr_uses = torch.where(mask, torch.zeros_like(self.qr_uses), self.qr_uses)
@@ -821,43 +892,90 @@ class VectorizedZombiesEnv:
             torch.zeros_like(new_round),
         )
         self.brutes_to_spawn = torch.where(mask, new_brutes, self.brutes_to_spawn)
-        self.spawn_cd = torch.where(mask, torch.full_like(self.spawn_cd, 0.25 if self.stage in (1, 2) else 0.8), self.spawn_cd)
+        self.spawn_cd = torch.where(mask, torch.full_like(self.spawn_cd, 0.35 if self.stage in (1, 2) else 0.8), self.spawn_cd)
         self.between_round_t = torch.where(mask, torch.zeros_like(self.between_round_t), self.between_round_t)
+        self.last_zone_idx = torch.where(mask, self._get_zone_idx(new_px, new_pz), self.last_zone_idx)
 
-        # Clear zombies & power-ups for reset envs
         m2 = mask[:, None]
         self.z_alive = torch.where(m2, torch.zeros_like(self.z_alive), self.z_alive)
         self.z_is_boss = torch.where(m2, torch.zeros_like(self.z_is_boss), self.z_is_boss)
         self.z_vx = torch.where(m2, torch.zeros_like(self.z_vx), self.z_vx)
         self.z_vz = torch.where(m2, torch.zeros_like(self.z_vz), self.z_vz)
+        self.z_kb_x = torch.where(m2, torch.zeros_like(self.z_kb_x), self.z_kb_x)
+        self.z_kb_z = torch.where(m2, torch.zeros_like(self.z_kb_z), self.z_kb_z)
         self.pu_active = torch.where(m2, torch.zeros_like(self.pu_active), self.pu_active)
         self.insta_kill_t = torch.where(mask, torch.zeros_like(self.insta_kill_t), self.insta_kill_t)
         self.double_pts_t = torch.where(mask, torch.zeros_like(self.double_pts_t), self.double_pts_t)
 
-        # Reset telemetry
         for attr in (
             "survival_t", "kills", "headshots", "melee_kills", "grenade_kills",
             "shots_fired", "shots_hit", "wall_shots", "doors_opened_cnt",
-            "perks_bought_cnt", "weapons_bought_cnt", "pap_cnt", "armor_bought_cnt", "boss_kills", "pu_collected_cnt",
+            "perks_bought_cnt", "weapons_bought_cnt", "downgrades_cnt", "pap_cnt",
+            "armor_bought_cnt", "slides_cnt", "phd_blasts_cnt", "monkeys_used_cnt",
+            "jumps_cnt", "vent_passes_cnt", "boss_kills", "pu_collected_cnt",
             "kite_good_ticks", "kite_threat_ticks", "nav_clean_ticks", "nav_move_ticks",
             "safe_reloads", "total_reloads",
         ):
             t = getattr(self, attr)
             setattr(self, attr, torch.where(mask, torch.zeros_like(t), t))
 
-        self.prev_obj_dist = torch.where(mask, torch.full_like(self.prev_obj_dist, 32.0), self.prev_obj_dist)
-        self.prev_obj_idx = torch.where(mask, torch.full_like(self.prev_obj_idx, -1), self.prev_obj_idx)
-        self.recent_cells = torch.where(m2, torch.full_like(self.recent_cells, -1), self.recent_cells)
-        self.recent_cell_ptr = torch.where(mask, torch.zeros_like(self.recent_cell_ptr), self.recent_cell_ptr)
+        # Spawn immediate corner-trap semicircle for trap envs!
+        trap_reset = mask & new_trap
+        if trap_reset.any():
+            self._spawn_corner_trap_ring(trap_reset)
 
-        # For Stage 1 & 2, pre-spawn initial targets immediately so combat starts on tick 1!
+        # Spawn immediate combat targets for Stage 1 non-trap envs
         if self.stage == 1:
-            self._prespawn_zombies(mask, count=3)
-        elif self.stage == 2:
-            self._prespawn_zombies(mask, count=8)
+            non_trap_s1 = mask & (~new_trap)
+            if non_trap_s1.any():
+                self._prespawn_zombies(non_trap_s1, count=4)
+
+    def _spawn_corner_trap_ring(self, trap_mask: torch.Tensor) -> None:
+        """
+        Spawns 8 fast zombies in a tightening semicircle (2.2m..4.8m) blocking the player's
+        corner exit — forcing the policy to learn tactical hit-tanking (i-frames + armor),
+        sprint-sliding / PhD blasting, jumping, or Monkey Bombing through escape gaps!
+        """
+        B = self.B
+        dev = self.device
+        ring_n = 8
+        sin_y = torch.sin(self.yaw)
+        cos_y = torch.cos(self.yaw)
+        fwd_x, fwd_z = -sin_y, -cos_y
+        right_x, right_z = cos_y, -sin_y
+
+        r_f = self.round_num.float()
+        base_hp = (150.0 + (r_f - 1.0) * 100.0).clamp(max=1800.0)
+        z_spd = (2.6 + r_f * 0.14).clamp(max=4.6)
+
+        for k in range(ring_n):
+            # Spread across [-75°, +75°] in front of player's corner exit, leaving subtle dynamic gaps!
+            ang = ((k / float(ring_n - 1)) - 0.5) * 2.6 + (torch.rand(B, device=dev) - 0.5) * 0.28
+            rad = 2.3 + torch.rand(B, device=dev) * 2.4
+            dir_x = fwd_x * torch.cos(ang) + right_x * torch.sin(ang)
+            dir_z = fwd_z * torch.cos(ang) + right_z * torch.sin(ang)
+            zx = (self.px + dir_x * rad).clamp(-39.0, 25.0)
+            zz = (self.pz + dir_z * rad).clamp(-45.0, 21.0)
+
+            self.z_alive[:, k] = torch.where(trap_mask, torch.ones(B, dtype=torch.bool, device=dev), self.z_alive[:, k])
+            self.z_x[:, k] = torch.where(trap_mask, zx, self.z_x[:, k])
+            self.z_z[:, k] = torch.where(trap_mask, zz, self.z_z[:, k])
+            self.z_hp[:, k] = torch.where(trap_mask, base_hp, self.z_hp[:, k])
+            self.z_max_hp[:, k] = torch.where(trap_mask, base_hp, self.z_max_hp[:, k])
+            self.z_speed[:, k] = torch.where(trap_mask, z_spd, self.z_speed[:, k])
+            self.z_head_y[:, k] = torch.where(trap_mask, torch.full((B,), 1.64, device=dev), self.z_head_y[:, k])
+            self.z_height[:, k] = torch.where(trap_mask, torch.full((B,), 1.78, device=dev), self.z_height[:, k])
+            self.z_radius[:, k] = torch.where(trap_mask, torch.full((B,), 0.36, device=dev), self.z_radius[:, k])
+            self.z_atk_dmg[:, k] = torch.where(trap_mask, torch.full((B,), 45.0, device=dev), self.z_atk_dmg[:, k])
+            self.z_atk_rng[:, k] = torch.where(trap_mask, torch.full((B,), 1.52, device=dev), self.z_atk_rng[:, k])
+            self.z_atk_cd[:, k] = torch.where(trap_mask, torch.full((B,), 0.35, device=dev), self.z_atk_cd[:, k])
+            self.z_is_hound[:, k] = torch.where(trap_mask, torch.zeros(B, dtype=torch.bool, device=dev), self.z_is_hound[:, k])
+            self.z_is_brute[:, k] = torch.where(trap_mask, torch.zeros(B, dtype=torch.bool, device=dev), self.z_is_brute[:, k])
+            self.z_is_boss[:, k] = torch.where(trap_mask, torch.zeros(B, dtype=torch.long, device=dev), self.z_is_boss[:, k])
+
+        self.z_to_spawn = torch.where(trap_mask, (self.z_to_spawn - ring_n).clamp(min=2), self.z_to_spawn)
 
     def _prespawn_zombies(self, mask: torch.Tensor, count: int) -> None:
-        """Spawns `count` immediate zombies in unlocked zones for Stage 1/2 training."""
         for _ in range(count):
             can = mask & (self.z_to_spawn > 0) & (self.z_alive.sum(dim=1) < MAX_ZOMBIES)
             if not can.any():
@@ -865,10 +983,9 @@ class VectorizedZombiesEnv:
             self._spawn_one_zombie_batch(can)
 
     def _compute_unlocked_zones(self, doors_open: torch.Tensor) -> torch.Tensor:
-        """Exact BFS reachability from courtyard across all bunker doors."""
         B = doors_open.shape[0]
         z = torch.zeros((B, NUM_ZONES), dtype=torch.bool, device=doors_open.device)
-        z[:, 0] = True  # courtyard
+        z[:, 0] = True
         for _ in range(NUM_ZONES):
             for di in range(self.num_doors):
                 za = self.door_zA[di]
@@ -881,11 +998,9 @@ class VectorizedZombiesEnv:
         return z
 
     def _door_mask_int(self) -> torch.Tensor:
-        """Returns 6-bit integer door mask [B] matching MAP_DATA.doors bit order."""
         return (self.doors_open.long() * self.door_bits[None, :]).sum(dim=1)
 
     def _get_zone_idx(self, x: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
-        """Matches getZoneAt(x, z) in src/config/mapData.ts 1:1."""
         return torch.where(
             z < -24.0,
             torch.full_like(x, 4, dtype=torch.long),
@@ -905,7 +1020,6 @@ class VectorizedZombiesEnv:
         )
 
     def _nearest_nav_node_in_zone(self, x: torch.Tensor, z: torch.Tensor, zone_idx: torch.Tensor) -> torch.Tensor:
-        """Finds nearest bunker nav graph node inside `zone_idx` (works for [B] or [B, Z])."""
         d2 = (x.unsqueeze(-1) - self.nav_x) ** 2 + (z.unsqueeze(-1) - self.nav_z) ** 2
         valid = self.zone_node_mask[zone_idx]
         d2 = torch.where(valid, d2, torch.full_like(d2, 1e9))
@@ -920,7 +1034,7 @@ class VectorizedZombiesEnv:
         return torch.cat([wall_m, ~self.doors_open], dim=1)
 
     # ========================================================================
-    # 12-Ray Egocentric Lidar & Exact 3D Wall-Occluded Line-of-Sight Kernels
+    # Height-Aware 12-Ray Egocentric Lidar & Exact 3D Line-of-Sight Kernels
     # ========================================================================
 
     def _cast_lidar_12(
@@ -930,8 +1044,7 @@ class VectorizedZombiesEnv:
         right_x: torch.Tensor,
         right_z: torch.Tensor,
     ) -> torch.Tensor:
-        """Pure CUDA 12-ray egocentric Lidar (every 30° clockwise from forward). Returns [B, 12]."""
-        # [B, 12]
+        """Pure CUDA height-aware 12-ray Lidar matching `Sensors.ts` `castLidar12()` 1:1."""
         dx = fwd_x[:, None] * self.lidar_cos[None, :] + right_x[:, None] * self.lidar_sin[None, :]
         dz = fwd_z[:, None] * self.lidar_cos[None, :] + right_z[:, None] * self.lidar_sin[None, :]
 
@@ -949,23 +1062,33 @@ class VectorizedZombiesEnv:
         t2x = (self.wcol_max_x[None, None, :] - ox) * inv_x
         tx_min = torch.where(has_x, torch.minimum(t1x, t2x), torch.full_like(t1x, -1e9))
         tx_max = torch.where(has_x, torch.maximum(t1x, t2x), torch.full_like(t1x, 1e9))
-        in_x = (ox >= self.wcol_min_x[None, None, :]) & (ox <= self.wcol_max_x[None, None, :])
-        ok_x = has_x | in_x
+        ok_x = has_x | ((ox >= self.wcol_min_x[None, None, :]) & (ox <= self.wcol_max_x[None, None, :]))
 
         t1z = (self.wcol_min_z[None, None, :] - oz) * inv_z
         t2z = (self.wcol_max_z[None, None, :] - oz) * inv_z
         tz_min = torch.where(has_z, torch.minimum(t1z, t2z), torch.full_like(t1z, -1e9))
         tz_max = torch.where(has_z, torch.maximum(t1z, t2z), torch.full_like(t1z, 1e9))
-        in_z = (oz >= self.wcol_min_z[None, None, :]) & (oz <= self.wcol_max_z[None, None, :])
-        ok_z = has_z | in_z
+        ok_z = has_z | ((oz >= self.wcol_min_z[None, None, :]) & (oz <= self.wcol_max_z[None, None, :]))
 
         t_enter = torch.maximum(tx_min, tz_min)
         t_exit = torch.minimum(tx_max, tz_max)
 
-        active = self._active_walk_mask()[:, None, :]
+        # Height-aware filter: crouching/sliding reveals 1.45m vents; jumping clears 0.96m cover!
+        lidar_min_y = (self.py + 0.40)[:, None]
+        lidar_max_y = (
+            self.py
+            + torch.where(
+                self.is_sliding,
+                torch.full_like(self.py, 1.08),
+                torch.where(self.is_crouching, torch.full_like(self.py, 1.25), torch.full_like(self.py, 1.90)),
+            )
+        )[:, None]
+        y_overlap = (self.wcol_max_y[None, :] > lidar_min_y) & (self.wcol_min_y[None, :] < lidar_max_y)
+        active = (self._active_walk_mask() & y_overlap)[:, None, :]
+
         hit = active & ok_x & ok_z & (t_enter <= t_exit) & (t_exit >= 0.0) & (t_enter < LIDAR_MAX_RANGE)
         hit_dist = torch.where(hit, t_enter.clamp(min=0.0), torch.full_like(t_enter, LIDAR_MAX_RANGE))
-        min_dist = hit_dist.min(dim=2).values  # [B, 12]
+        min_dist = hit_dist.min(dim=2).values
         return (min_dist / LIDAR_MAX_RANGE).clamp(0.0, 1.0)
 
     def _raycast_3d_walls(
@@ -978,11 +1101,6 @@ class VectorizedZombiesEnv:
         dz: torch.Tensor,
         max_t: torch.Tensor,
     ) -> torch.Tensor:
-        """
-        Exact 3D ray-AABB slab distance against all active bullet-blocking colliders + ground plane.
-        Shapes: ox, oy, oz, dx, dy, dz, max_t are `[B, K]` (unit directions!).
-        Returns: `wall_t [B, K]` (distance to nearest blocking wall, clamped to `max_t`).
-        """
         ox_b = ox[:, :, None]
         oy_b = oy[:, :, None]
         oz_b = oz[:, :, None]
@@ -1023,21 +1141,16 @@ class VectorizedZombiesEnv:
         active = self._active_bul_mask()[:, None, :]
         hit = active & ok_x & ok_y & ok_z & (t_enter <= t_exit) & (t_exit >= 0.0) & (t_enter < mt_b)
         hit_t = torch.where(hit, t_enter.clamp(min=0.0), mt_b)
-        wall_t = hit_t.min(dim=2).values  # [B, K]
+        wall_t = hit_t.min(dim=2).values
 
-        # Also intersect floor plane y = 0 when aiming downward
         t_floor = torch.where(dy < -1e-6, -oy / torch.where(dy < -1e-6, dy, -torch.ones_like(dy)), max_t)
         wall_t = torch.minimum(wall_t, t_floor.clamp(min=0.0))
         return wall_t
 
     def _has_head_los_3d(self, tx: torch.Tensor, ty: torch.Tensor, tz: torch.Tensor) -> torch.Tensor:
-        """
-        Checks exact 3D eye-to-head LOS for K targets `[B, K]` simultaneously.
-        Matches `hasHeadLineOfSight3D` in `src/ai/Sensors.ts` 1:1.
-        """
         B, K = tx.shape
         ox = self.px[:, None].expand(B, K)
-        oy = torch.full((B, K), PLAYER_EYE_OFFSET, dtype=torch.float32, device=self.device)
+        oy = self._eye_y()[:, None].expand(B, K)
         oz = self.pz[:, None].expand(B, K)
         dx = tx - ox
         dy = ty - oy
@@ -1049,24 +1162,43 @@ class VectorizedZombiesEnv:
         return (check_t <= 0.15) | (wall_t >= check_t - 1e-4)
 
     # ========================================================================
-    # Tactical Objectives & Exact 64-Dim Sensors + 16-Dim Privileged Critic State
+    # Unbiased Interactables State & Exact [F] Prompt-In-Front-Of-Me
     # ========================================================================
 
-    def _compute_obj_availability(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Zero-loop pure-CUDA vectorized availability/cost/priority across all [B, 20] interactables."""
+    def _compute_interactable_tables(
+        self,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Pure-CUDA vectorized interactable tables matching GameEngine.ts & Interactables.ts 1:1.
+        Returns:
+          prompt_valid  [B, N]  valid for Bank 5 [F] prompt when in reach & same zone
+          station_av    [B, N]  valid for Bank 6 unbiased nearest-station beacon
+          dyn_cost      [B, N]
+          wpn_delta     [B, N]  exact candidate - active weapon power delta (or empty-slot bonus)
+          is_wb_ammo    [B, N]  True when wall-buy is already owned -> ammo_refill kind!
+          dyn_pbonus    [B, N]
+        """
         B = self.B
+        dev = self.device
+        p_zone = self._get_zone_idx(self.px, self.pz)
+        # Reachable zones include door-unlocked zones PLUS current zone (Crouch Vent parity!)
+        reachable = self.zones_unlocked.clone()
+        reachable[self.row_idx, p_zone] = True
+        zone_ok = reachable[:, self.obj_zone]
+
         cost = self.obj_cost[None, :].expand(B, -1)
-        prio = self.obj_prio[None, :].expand(B, -1)
-        zone_ok = self.zones_unlocked[:, self.obj_zone]  # [B, 20]
+        pbonus = self.obj_pbonus[None, :].expand(B, -1)
+        active_power = self._w_power(self.w_idx, self.w_pap_tier)[:, None]
+        has_empty_slot = (self.w2_idx < 0)[:, None]
+        max_r = self._w_res_max(self.w_idx, self.w_pap_tier)[:, None]
 
         # Doors (kind == 0)
         d_open = self.doors_open[:, self.obj_sub_door]
-        d_za = self.zones_unlocked[:, self.door_zA[self.obj_sub_door]]
-        d_zb = self.zones_unlocked[:, self.door_zB[self.obj_sub_door]]
-        door_av = (~d_open) & (d_za ^ d_zb)
-        door_pr = torch.where(self.power_on[:, None], 0.55, 0.85)
+        d_za = reachable[:, self.door_zA[self.obj_sub_door]]
+        d_zb = reachable[:, self.door_zB[self.obj_sub_door]]
+        door_av = (~d_open) & (d_za | d_zb)
 
-        # Power Switch (kind == 1)
+        # Power (kind == 1)
         pow_av = (~self.power_on[:, None]) & zone_ok
 
         # Perks (kind == 2)
@@ -1075,51 +1207,72 @@ class VectorizedZombiesEnv:
         perk_qr_ok = (~self.obj_is_qr[None, :]) | (self.qr_uses[:, None] < 3)
         perk_av = zone_ok & perk_pow_ok & (~perk_owned) & perk_qr_ok
 
-        # Pack-a-Punch (kind == 3, 3-Tier I/II/III matching GameEngine.ts 1:1!)
+        # Pack-a-Punch (kind == 3)
         pap_ready = (self.pap_state == 2)[:, None]
         pap_idle = (self.pap_state == 0)[:, None]
         pap_av = self.power_on[:, None] & zone_ok & (pap_ready | (pap_idle & (self.w_pap_tier[:, None] < 3)))
-        pap_next_c = self._pap_next_cost(self.w_pap_tier)[:, None]
-        pap_cost = torch.where(pap_ready, 0.0, pap_next_c)
-        pap_pr = torch.where(pap_ready, 0.99, prio)
+        pap_cost = torch.where(pap_ready, 0.0, self._pap_next_cost(self.w_pap_tier)[:, None])
+        pap_pb = torch.where(pap_ready, 0.40, 0.10)
 
         # Wall-Buys (kind == 4)
         holds_1 = self.w_idx[:, None] == self.obj_sub_w[None, :]
         holds_2 = self.w2_idx[:, None] == self.obj_sub_w[None, :]
         wb_owned = holds_1 | holds_2
-        max_r = self._w_res_max(self.w_idx, self.w_pap_tier)[:, None]
-        low_ammo = self.reserve[:, None] < (max_r * 0.45)
-        wb_av = zone_ok & ((~wb_owned) | (holds_1 & low_ammo))
-        wb_ammo_cost = torch.where(holds_1 & (self.w_pap_tier[:, None] > 0), 4500.0, cost * 0.5)
+        wb_needs_ammo = (holds_1 & (self.reserve[:, None] < max_r)) | (holds_2 & (self.w2_res[:, None] < self._w_res_max(self.w2_idx.clamp(min=0), self.w2_pap_tier)[:, None]))
+        wb_low_ammo = holds_1 & (self.reserve[:, None] < (max_r * 0.45))
+        wb_prompt_av = zone_ok & ((~wb_owned) | wb_needs_ammo)
+        wb_station_av = zone_ok & (wb_low_ammo | ((~wb_owned) & has_empty_slot))
+        wb_ammo_cost = torch.where(holds_1 & (self.w_pap_tier[:, None] > 0), 4500.0, torch.floor(cost * 0.5))
         wb_cost = torch.where(wb_owned, wb_ammo_cost, cost)
-        has_mule = ((self.perks_mask & PERK_BIT["mule_kick"]) != 0)[:, None]
-        slots_full = (self.w2_idx >= 0)[:, None] & (~has_mule)
-        wb_pr = torch.where(wb_owned, 0.55, torch.where(slots_full, 0.45, 0.78))
+        wb_pwr = self._w_power(self.obj_sub_w, torch.zeros_like(self.obj_sub_w))[None, :]
+        wb_delta = torch.where(
+            wb_owned,
+            torch.zeros_like(wb_pwr),
+            torch.where(has_empty_slot, torch.maximum(torch.full_like(wb_pwr, 0.35), wb_pwr), (wb_pwr - active_power).clamp(-1.0, 1.0)),
+        )
 
-        # Mystery Box Pads (kind == 5)
+        # Mystery Box (kind == 5)
         box_ready = (self.box_state == 2)[:, None]
         box_idle = (self.box_state == 0)[:, None]
         box_active = self.active_box_pad[:, None] == self.obj_sub[None, :]
-        box_av = zone_ok & box_active & (box_ready | box_idle)
+        box_prompt_av = zone_ok & box_active & (box_ready | box_idle)
+        box_station_av = zone_ok & box_active & (box_ready | (box_idle & has_empty_slot))
         box_cost = torch.where(box_ready, 0.0, cost)
-        box_pr = torch.where(box_ready, 0.99, prio)
+        box_pb = torch.where(box_ready, 0.35, 0.10)
+        rolled_pwr = self._w_power(self.box_rolled_w, torch.zeros_like(self.box_rolled_w))[:, None]
+        box_delta_ready = torch.where(has_empty_slot, torch.maximum(torch.full_like(rolled_pwr, 0.40), rolled_pwr), (rolled_pwr - active_power).clamp(-1.0, 1.0))
+        box_delta_idle = torch.where(has_empty_slot, torch.full_like(active_power, 0.45), (0.55 - active_power).clamp(-1.0, 1.0))
+        box_delta = torch.where(box_ready, box_delta_ready, box_delta_idle)
 
-        # Armor Benches (kind == 6: available when armor < 50% maxArmor = 75, matching GameEngine.ts!)
-        armor_av = zone_ok & (self.armor[:, None] < MAX_PLAYER_ARMOR * 0.5)
+        # Armor & Tactical Bench (kind == 6: Armor Plates -> Monkey Bombs!)
+        needs_armor_any = self.armor[:, None] < MAX_PLAYER_ARMOR
+        needs_monkey = self.monkey_bombs[:, None] < MAX_MONKEY_BOMBS
+        armor_prompt_av = zone_ok & (needs_armor_any | needs_monkey)
+        armor_station_av = zone_ok & ((self.armor[:, None] < MAX_PLAYER_ARMOR * 0.70) | needs_monkey)
 
-        # Ammo Cache Crates (kind == 7: available when reserve < 35% maxReserve, matching GameEngine.ts!)
-        ammo_av = zone_ok & (self.reserve[:, None] < (max_r * 0.35))
+        # Ammo Cache Crates (kind == 7)
+        ammo_prompt_av = zone_ok & (self.reserve[:, None] < max_r)
+        ammo_station_av = zone_ok & (self.reserve[:, None] < (max_r * 0.45))
         ammo_cost = self._ammo_cache_cost(self.w_idx, self.w_pap_tier)[:, None]
 
-        avail = (
+        prompt_valid = (
             (self.obj_is_door[None, :] & door_av)
             | (self.obj_is_power[None, :] & pow_av)
             | (self.obj_is_perk[None, :] & perk_av)
             | (self.obj_is_pap[None, :] & pap_av)
-            | (self.obj_is_wb[None, :] & wb_av)
-            | (self.obj_is_box[None, :] & box_av)
-            | (self.obj_is_armor[None, :] & armor_av)
-            | (self.obj_is_ammo[None, :] & ammo_av)
+            | (self.obj_is_wb[None, :] & wb_prompt_av)
+            | (self.obj_is_box[None, :] & box_prompt_av)
+            | (self.obj_is_armor[None, :] & armor_prompt_av)
+            | (self.obj_is_ammo[None, :] & ammo_prompt_av)
+        )
+        station_av = (
+            (self.obj_is_power[None, :] & pow_av)
+            | (self.obj_is_perk[None, :] & perk_av)
+            | (self.obj_is_pap[None, :] & pap_av)
+            | (self.obj_is_wb[None, :] & wb_station_av)
+            | (self.obj_is_box[None, :] & box_station_av)
+            | (self.obj_is_armor[None, :] & armor_station_av)
+            | (self.obj_is_ammo[None, :] & ammo_station_av)
         )
         dyn_cost = torch.where(
             self.obj_is_pap[None, :], pap_cost,
@@ -1131,145 +1284,74 @@ class VectorizedZombiesEnv:
                 ),
             ),
         )
-        dyn_prio = torch.where(
-            self.obj_is_door[None, :], door_pr,
+        wpn_delta = torch.where(
+            self.obj_is_wb[None, :], wb_delta,
             torch.where(
-                self.obj_is_pap[None, :], pap_pr,
-                torch.where(self.obj_is_wb[None, :], wb_pr, torch.where(self.obj_is_box[None, :], box_pr, prio)),
+                self.obj_is_box[None, :], box_delta,
+                torch.where(self.obj_is_pap[None, :], torch.full_like(wb_delta, 0.15), torch.zeros_like(wb_delta)),
             ),
         )
-        return avail, dyn_cost, dyn_prio
-
-    def _select_and_route_best_obj(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Selects the best tactical objective and routes it through the exact 38-node Bunker Nav Graph.
-        Returns: (has_obj, best_oidx, wp_x, wp_z, routed_dist, afford_sig, best_prio).
-        """
-        B = self.B
-        dev = self.device
-        row_idx = torch.arange(B, device=dev)
-
-        avail, dyn_cost, dyn_prio = self._compute_obj_availability()
-        odx = self.obj_x[None, :] - self.px[:, None]
-        odz = self.obj_z[None, :] - self.pz[:, None]
-        odist = torch.sqrt((odx * odx + odz * odz).clamp(min=1e-8))
-        affordable = self.points[:, None] >= dyn_cost
-
-        obj_score = dyn_prio / (1.0 + odist * 0.08)
-        obj_score = torch.where(affordable, obj_score * 1.65, obj_score)
-        obj_score = obj_score * 1.35
-        obj_score = torch.where(affordable & (odist <= 3.15), obj_score * 2.0, obj_score)
-        obj_score = torch.where(avail, obj_score, torch.zeros_like(obj_score))
-
-        best_oscore, best_oidx = obj_score.max(dim=1)
-        has_obj = best_oscore > 0.0
-
-        tx = self.obj_x[best_oidx]
-        tz = self.obj_z[best_oidx]
-        direct_dist = odist[row_idx, best_oidx]
-        b_aff = affordable[row_idx, best_oidx]
-        b_prio = dyn_prio[row_idx, best_oidx]
-        is_door_obj = self.obj_kind[best_oidx] == 0
-
-        # Exact 1:1 nav-graph routing matching `routeToTarget()` in `src/ai/bunkerNavGraph.ts`!
-        p_zone = self._get_zone_idx(self.px, self.pz)
-        dmask = self._door_mask_int()  # [B] in 0..15
-        start_node = self._nearest_nav_node_in_zone(self.px, self.pz, p_zone)  # [B]
-
-        # Goal node: for door objectives pick closer approach side; for others use precomputed zone node
-        d_sub = self.obj_sub[best_oidx].clamp(0, self.num_doors - 1)
-        side_a = self.door_approach_a[d_sub]
-        side_b = self.door_approach_b[d_sub]
-        dist_a = self.nav_dist[dmask, start_node, side_a]
-        dist_b = self.nav_dist[dmask, start_node, side_b]
-        door_goal = torch.where(dist_a <= dist_b, side_a, side_b)
-        goal_node = torch.where(is_door_obj, door_goal, self.obj_goal_node[best_oidx])
-
-        goal_zone = self.nav_zone[goal_node]
-        same_zone = goal_zone == p_zone
-
-        graph_dist = self.nav_dist[dmask, start_node, goal_node]
-        hop1 = self.nav_next_hop[dmask, start_node, goal_node].clamp(min=0)
-
-        sx = self.nav_x[start_node]
-        sz = self.nav_z[start_node]
-        hx = self.nav_x[hop1]
-        hz = self.nav_z[hop1]
-        d_to_start = torch.sqrt(((sx - self.px) ** 2 + (sz - self.pz) ** 2).clamp(min=1e-8))
-        d_to_hop = torch.sqrt(((hx - self.px) ** 2 + (hz - self.pz) ** 2).clamp(min=1e-8))
-        seg_len = torch.sqrt(((hx - sx) ** 2 + (hz - sz) ** 2).clamp(min=1e-8))
-
-        advance_hop = (hop1 != start_node) & ((d_to_start <= 2.2) | (d_to_hop <= seg_len + 0.5))
-        chosen_id = torch.where(advance_hop, hop1, start_node)
-
-        use_direct = (same_zone & ((direct_dist <= 6.5) | (start_node == goal_node))) | (graph_dist >= 5e5)
-        wp_x = torch.where(use_direct, tx, self.nav_x[chosen_id])
-        wp_z = torch.where(use_direct, tz, self.nav_z[chosen_id])
-
-        wp_dist = torch.sqrt(((wp_x - self.px) ** 2 + (wp_z - self.pz) ** 2).clamp(min=1e-8))
-        rem_graph = self.nav_dist[dmask, chosen_id, goal_node]
-        rem_graph = torch.where(rem_graph < 5e5, rem_graph, torch.zeros_like(rem_graph))
-        tail_dist = torch.sqrt(((tx - self.nav_x[goal_node]) ** 2 + (tz - self.nav_z[goal_node]) ** 2).clamp(min=1e-8))
-        routed_dist = torch.where(use_direct, direct_dist, wp_dist + rem_graph + tail_dist)
-
-        reach = torch.where(is_door_obj, torch.full((B,), 3.15, device=dev), torch.full((B,), 2.85, device=dev))
-        afford_sig = torch.where(
-            b_aff & (direct_dist <= reach),
-            torch.ones(B, device=dev),
-            torch.where(b_aff, torch.full((B,), 0.5, device=dev), torch.zeros(B, device=dev)),
+        dyn_pbonus = torch.where(
+            self.obj_is_pap[None, :], pap_pb,
+            torch.where(self.obj_is_box[None, :], box_pb, pbonus),
         )
-        return has_obj, best_oidx, wp_x, wp_z, routed_dist, afford_sig, b_prio
+        is_wb_ammo = self.obj_is_wb[None, :] & wb_owned
+        return prompt_valid, station_av, dyn_cost, wpn_delta, is_wb_ammo, dyn_pbonus
 
     def get_sensors(self) -> torch.Tensor:
-        """Computes exact 64-dim egocentric sensor tensor [B, 64] matching src/ai/Sensors.ts 1:1."""
+        """Computes exact 112-dim unassisted egocentric sensor tensor [B, 112] matching `Sensors.ts` 1:1."""
         B = self.B
         dev = self.device
-        row_idx = torch.arange(B, device=dev)
+        row_idx = self.row_idx
         s = torch.zeros((B, NN_INPUT_SIZE), dtype=torch.float32, device=dev)
 
         cur_mag_size = self._w_mag_max(self.w_idx, self.w_pap_tier)
         cur_max_res = self._w_res_max(self.w_idx, self.w_pap_tier)
+        eye_y = self._eye_y()
 
-        # Egocentric basis
         sin_y = torch.sin(self.yaw)
         cos_y = torch.cos(self.yaw)
-        fwd_x = -sin_y
-        fwd_z = -cos_y
-        right_x = cos_y
-        right_z = -sin_y
+        fwd_x, fwd_z = -sin_y, -cos_y
+        right_x, right_z = cos_y, -sin_y
 
         cos_p = torch.cos(self.pitch)
         look_x = fwd_x * cos_p
         look_y = torch.sin(self.pitch)
         look_z = fwd_z * cos_p
 
-        # Bank 0 (0..11): Self vitals, weapon resources & kinesthetics
+        # Bank 0 (0..19): Self vitals, armor, i-frames, stance, resources & kinesthetics
         s[:, 0] = (self.hp / self.max_hp.clamp(min=1.0)).clamp(0.0, 1.0)
-        s[:, 1] = ((self.perks_mask & PERK_BIT["juggernog"]) != 0).float()
-        s[:, 2] = (self.stamina / self.max_stamina.clamp(min=1.0)).clamp(0.0, 1.0)
-        s[:, 3] = (self.mag / cur_mag_size.clamp(min=1.0)).clamp(0.0, 1.0)
-        s[:, 4] = (self.reserve / cur_max_res.clamp(min=1.0)).clamp(0.0, 1.0)
-        s[:, 5] = (self.reload_t > 0.0).float()
-        s[:, 6] = (self.grenades / 4.0).clamp(0.0, 1.0)
-        s[:, 7] = (torch.log1p(self.points.clamp(min=0.0) / 250.0) / POINTS_LOG_DENOM).clamp(0.0, 1.0)
-        s[:, 8] = ((self.vx * right_x + self.vz * right_z) / MAX_PLAYER_VEL_NORM).clamp(-1.0, 1.0)
-        s[:, 9] = ((self.vx * fwd_x + self.vz * fwd_z) / MAX_PLAYER_VEL_NORM).clamp(-1.0, 1.0)
-        s[:, 10] = (self.pitch / MAX_PITCH_NORM).clamp(-1.0, 1.0)
-        s[:, 11] = self.stuck_level.clamp(0.0, 1.0)
+        s[:, 1] = (self.armor / MAX_PLAYER_ARMOR).clamp(0.0, 1.0)
+        s[:, 2] = (self.hit_grace_t > 0.0).float()
+        s[:, 3] = (self.stamina / self.max_stamina.clamp(min=1.0)).clamp(0.0, 1.0)
+        s[:, 4] = (self.mag / cur_mag_size.clamp(min=1.0)).clamp(0.0, 1.0)
+        s[:, 5] = (self.reserve / cur_max_res.clamp(min=1.0)).clamp(0.0, 1.0)
+        s[:, 6] = (self.reload_t > 0.0).float()
+        s[:, 7] = (self.grenades / 4.0).clamp(0.0, 1.0)
+        s[:, 8] = (self.monkey_bombs / MAX_MONKEY_BOMBS).clamp(0.0, 1.0)
+        s[:, 9] = (torch.log1p(self.points.clamp(min=0.0) / 250.0) / POINTS_LOG_DENOM).clamp(0.0, 1.0)
+        s[:, 10] = ((self.vx * right_x + self.vz * right_z) / MAX_PLAYER_VEL_NORM).clamp(-1.0, 1.0)
+        s[:, 11] = ((self.vx * fwd_x + self.vz * fwd_z) / MAX_PLAYER_VEL_NORM).clamp(-1.0, 1.0)
+        s[:, 12] = (self.pitch / MAX_PITCH_NORM).clamp(-1.0, 1.0)
+        s[:, 13] = self.stuck_level.clamp(0.0, 1.0)
+        s[:, 14] = self.is_sliding.float()
+        s[:, 15] = self.is_crouching.float()
+        s[:, 16] = self.is_grounded.float()
+        s[:, 17] = ((self.slide_cd <= 0.0) & (self.stamina >= SLIDE_STAMINA_COST)).float()
+        s[:, 18] = ((self.perks_mask & PERK_BIT["juggernog"]) != 0).float()
+        s[:, 19] = ((self.perks_mask & PERK_BIT["phd_slider"]) != 0).float()
 
-        # Bank 1 (12..35): Top-3 nearest living zombies x 8 features + fused 3D LOS for Top-3 nearest & Top-3 aligned
-        z_dx = self.z_x - self.px[:, None]  # [B, 24]
+        # Bank 1 (20..43): Top-3 nearest living zombies x 8 features
+        z_dx = self.z_x - self.px[:, None]
         z_dz = self.z_z - self.pz[:, None]
         z_dist_sq = z_dx * z_dx + z_dz * z_dz
         z_dist = torch.sqrt(z_dist_sq.clamp(min=1e-8))
-        inv_z_dist = torch.where(z_dist > 1e-4, 1.0 / z_dist, torch.zeros_like(z_dist))
 
         masked_d2 = torch.where(self.z_alive, z_dist_sq, torch.full_like(z_dist_sq, 1e9))
-        top3_d2, top3_idx = torch.topk(masked_d2, k=3, dim=1, largest=False)  # [B, 3]
+        top3_d2, top3_idx = torch.topk(masked_d2, k=3, dim=1, largest=False)
         top3_valid = top3_d2 < 1e8
 
-        # Head alignment candidates across all living zombies in cone
-        z_dy = self.z_head_y - PLAYER_EYE_OFFSET
+        z_dy = self.z_head_y - eye_y[:, None]
         dist3d_sq = z_dist_sq + z_dy * z_dy
         dist3d = torch.sqrt(dist3d_sq.clamp(min=1e-8))
         proj = z_dx * look_x[:, None] + z_dy * look_y[:, None] + z_dz * look_z[:, None]
@@ -1279,20 +1361,17 @@ class VectorizedZombiesEnv:
         align_all = torch.where(in_cone, torch.exp(-perp_sq / (sigma * sigma)), torch.zeros_like(perp_sq))
         top3_align_val, top3_align_idx = torch.topk(align_all, k=3, dim=1, largest=True)
 
-        # Fused 6-ray 3D LOS check: [Top-3 nearest | Top-3 best-aligned]
-        los_idx = torch.cat([top3_idx, top3_align_idx], dim=1)  # [B, 6]
+        los_idx = torch.cat([top3_idx, top3_align_idx], dim=1)
         los_tx = torch.gather(self.z_x, 1, los_idx)
         los_ty = torch.gather(self.z_head_y, 1, los_idx)
         los_tz = torch.gather(self.z_z, 1, los_idx)
-        los_flags = self._has_head_los_3d(los_tx, los_ty, los_tz)  # [B, 6]
+        los_flags = self._has_head_los_3d(los_tx, los_ty, los_tz)
         top3_los = los_flags[:, :3] & top3_valid
         align_los = los_flags[:, 3:]
 
         best_head_align = torch.where(align_los, top3_align_val, torch.zeros_like(top3_align_val)).max(dim=1).values.clamp(0.0, 1.0)
         self.last_best_head_align = best_head_align
-        self.last_z1_los = top3_los[:, 0].float()
 
-        # Fill Top-3 zombie features (12..35)
         t_dx = torch.gather(z_dx, 1, top3_idx)
         t_dz = torch.gather(z_dz, 1, top3_idx)
         t_dist = torch.sqrt(top3_d2.clamp(min=1e-8))
@@ -1302,7 +1381,7 @@ class VectorizedZombiesEnv:
         t_yaw_err = (torch.atan2(-t_right, t_fwd) / math.pi).clamp(-1.0, 1.0)
 
         t_head_y = torch.gather(self.z_head_y, 1, top3_idx)
-        t_target_pitch = torch.atan2(t_head_y - PLAYER_EYE_OFFSET, t_dist.clamp(min=0.25))
+        t_target_pitch = torch.atan2(t_head_y - eye_y[:, None], t_dist.clamp(min=0.25))
         t_pitch_err = (t_target_pitch - self.pitch[:, None]).clamp(-1.0, 1.0)
 
         t_spd = (torch.gather(self.z_speed, 1, top3_idx) / MAX_ZOMBIE_SPEED_NORM).clamp(0.0, 1.0)
@@ -1316,7 +1395,6 @@ class VectorizedZombiesEnv:
             torch.zeros_like(t_dist),
         )
 
-        # Vectorized packing of Top-3 zombie features (12..35) in one op!
         f_dist = torch.where(top3_valid, (t_dist / NEAR_ZOMBIE_MAX_RANGE).clamp(0.0, 1.0), 1.0)
         f_right = torch.where(top3_valid, t_right, 0.0)
         f_fwd = torch.where(top3_valid, t_fwd, 0.0)
@@ -1325,54 +1403,89 @@ class VectorizedZombiesEnv:
         f_los = top3_los.float()
         f_spd = torch.where(top3_valid, t_spd, 0.0)
         f_cls = torch.where(top3_valid, t_closing, 0.0)
-        s[:, 12:36] = torch.stack([f_dist, f_right, f_fwd, f_yerr, f_perr, f_los, f_spd, f_cls], dim=2).reshape(B, 24)
+        s[:, 20:44] = torch.stack([f_dist, f_right, f_fwd, f_yerr, f_perr, f_los, f_spd, f_cls], dim=2).reshape(B, 24)
 
-        # Bank 2 (36..43): Horde context & progression status
-        s[:, 36] = best_head_align
-        s[:, 37] = ((self.z_alive & (z_dist_sq <= 16.0)).float().sum(dim=1) / 5.0).clamp(0.0, 1.0)
-        s[:, 38] = ((self.z_alive & (z_dist_sq <= 81.0)).float().sum(dim=1) / 10.0).clamp(0.0, 1.0)
+        # Bank 2 (44..55): Height-aware 12-ray Lidar
+        s[:, 44:56] = self._cast_lidar_12(fwd_x, fwd_z, right_x, right_z)
 
-        in_rep = self.z_alive & (z_dist_sq <= THREAT_REPULSION_MAX_RANGE * THREAT_REPULSION_MAX_RANGE)
-        local_r = (z_dx * right_x[:, None] + z_dz * right_z[:, None]) * inv_z_dist
-        local_f = (z_dx * fwd_x[:, None] + z_dz * fwd_z[:, None]) * inv_z_dist
-        w_rep = torch.where(in_rep, 1.0 / (z_dist_sq + 0.6), torch.zeros_like(z_dist_sq))
-        rep_r = -(local_r * w_rep).sum(dim=1)
-        rep_f = -(local_f * w_rep).sum(dim=1)
-        rep_mag = torch.sqrt(rep_r * rep_r + rep_f * rep_f + 1e-12)
-        rep_scale = torch.where(rep_mag > 1e-5, torch.tanh(rep_mag * 1.4) / rep_mag, torch.zeros_like(rep_mag))
-        s[:, 39] = (rep_r * rep_scale).clamp(-1.0, 1.0)
-        s[:, 40] = (rep_f * rep_scale).clamp(-1.0, 1.0)
+        # Bank 3 (56..67): 360-deg 12-sector Zombie-Gap / Threat-Density Radar (exact 1:1 with Sensors.ts!)
+        in_gap = self.z_alive & (z_dist_sq <= ZGAP_MAX_RANGE * ZGAP_MAX_RANGE)
+        z_lr = z_dx * right_x[:, None] + z_dz * right_z[:, None]
+        z_lf = z_dx * fwd_x[:, None] + z_dz * fwd_z[:, None]
+        ang = torch.atan2(z_lr, z_lf)
+        ang = torch.where(ang < 0.0, ang + 2.0 * math.pi, ang)
+        sector_idx = (torch.floor((ang + math.pi / 12.0) * (6.0 / math.pi)).long() % 12).clamp(0, 11)
+        prox = (1.0 - (z_dist / ZGAP_MAX_RANGE).clamp(0.0, 1.0)).clamp(min=0.0)
+        gap_w = torch.where(in_gap, prox * torch.sqrt(prox.clamp(min=0.0)), torch.zeros_like(prox))
+        zgap = torch.zeros((B, 12), dtype=torch.float32, device=dev)
+        zgap.scatter_add_(1, sector_idx, gap_w)
+        s[:, 56:68] = zgap.clamp(0.0, 1.0)
 
-        s[:, 41] = self.power_on.float()
-        s[:, 42] = (self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.25).clamp(0.0, 1.0)
-        s[:, 43] = ((self.w2_idx >= 0) & ((self.w2_mag + self.w2_res) > 0.0)).float()
+        # Bank 4 (68..79): Combat, loadout & world context
+        s[:, 68] = best_head_align
+        s[:, 69] = ((self.z_alive & (z_dist_sq <= 16.0)).float().sum(dim=1) / 6.0).clamp(0.0, 1.0)
+        s[:, 70] = ((self.z_alive & (z_dist_sq <= 81.0)).float().sum(dim=1) / 12.0).clamp(0.0, 1.0)
+        s[:, 71] = self.power_on.float()
+        s[:, 72] = self._w_power(self.w_idx, self.w_pap_tier)
+        s[:, 73] = (self.w_pap_tier.float() / 3.0).clamp(0.0, 1.0)
+        alt_has_ammo = (self.w2_idx >= 0) & ((self.w2_mag + self.w2_res) > 0.0)
+        s[:, 74] = torch.where(alt_has_ammo, self._w_power(self.w2_idx.clamp(min=0), self.w2_pap_tier), torch.zeros(B, device=dev))
+        # Popcount of 8-bit perks_mask
+        perks_cnt = torch.zeros(B, dtype=torch.float32, device=dev)
+        for bit in PERK_BIT.values():
+            perks_cnt = perks_cnt + ((self.perks_mask & bit) != 0).float()
+        s[:, 75] = (perks_cnt / 8.0).clamp(0.0, 1.0)
+        s[:, 76] = (self.z_alive & (self.z_is_boss > 0)).any(dim=1).float()
+        s[:, 77] = (self.monkey_timer > 0.0).float()
+        s[:, 78] = (self.round_num.float() / 25.0).clamp(0.0, 1.0)
+        s[:, 79] = ((self.pap_state == 2) | (self.box_state == 2)).float()
 
-        # Bank 3 (44..55): 12-ray egocentric Lidar
-        lidar12 = self._cast_lidar_12(fwd_x, fwd_z, right_x, right_z)
-        s[:, 44:56] = lidar12
-        self.last_lidar_open = (lidar12 > 0.22).float().sum(dim=1)
+        # Bank 5 (80..91): Exact [F] Prompt-In-Front-Of-Me
+        prompt_valid, station_av, dyn_cost, wpn_delta, is_wb_ammo, dyn_pbonus = self._compute_interactable_tables()
+        odx = self.obj_x[None, :] - self.px[:, None]
+        odz = self.obj_z[None, :] - self.pz[:, None]
+        od2 = odx * odx + odz * odz
+        od = torch.sqrt(od2.clamp(min=1e-8))
 
-        # Bank 4 (56..60): Path-routed objective bearing via Bunker Nav Graph
-        has_obj, best_oidx, wp_x, wp_z, routed_dist, afford_sig, b_prio = self._select_and_route_best_obj()
-        wdx = wp_x - self.px
-        wdz = wp_z - self.pz
-        wp_d = torch.sqrt((wdx * wdx + wdz * wdz).clamp(min=1e-8))
-        inv_wp = torch.where(wp_d > 1e-4, 1.0 / wp_d, torch.zeros_like(wp_d))
+        p_zone = self._get_zone_idx(self.px, self.pz)
+        same_zone_ok = self.obj_is_door[None, :] | (self.obj_zone[None, :] == p_zone[:, None])
+        dot_fwd = (odx * fwd_x[:, None] + odz * fwd_z[:, None]) / od.clamp(min=1e-4)
+        facing_ok = (od <= 1.35) | (dot_fwd >= 0.1)
+        in_prompt = prompt_valid & same_zone_ok & (od <= self.obj_reach[None, :]) & facing_ok
+        p_score = torch.where(in_prompt, od - dot_fwd * 1.45 - dyn_pbonus, torch.full_like(od, 1e9))
+        best_ps, best_pi = p_score.min(dim=1)
+        has_pr = best_ps < 1e8
 
-        s[:, 56] = torch.where(has_obj, (routed_dist / OBJ_MAX_RANGE).clamp(0.0, 1.0), torch.ones(B, device=dev))
-        s[:, 57] = torch.where(has_obj, ((wdx * right_x + wdz * right_z) * inv_wp).clamp(-1.0, 1.0), torch.zeros(B, device=dev))
-        s[:, 58] = torch.where(has_obj, ((wdx * fwd_x + wdz * fwd_z) * inv_wp).clamp(-1.0, 1.0), torch.zeros(B, device=dev))
-        s[:, 59] = torch.where(has_obj, afford_sig, torch.zeros(B, device=dev))
-        s[:, 60] = torch.where(has_obj, b_prio.clamp(0.0, 1.0), torch.zeros(B, device=dev))
+        pr_cost = dyn_cost[row_idx, best_pi]
+        pr_afford = has_pr & (self.points >= pr_cost)
+        pr_kind = self.obj_kind[best_pi]
+        pr_is_wb_ammo = is_wb_ammo[row_idx, best_pi]
+        pr_delta = wpn_delta[row_idx, best_pi]
 
-        # Store latest routed dist & target for potential-based progress shaping
-        self._cur_obj_has = has_obj
-        self._cur_obj_idx = best_oidx
-        self._cur_obj_dist = routed_dist
-        self._cur_obj_aff = afford_sig >= 0.5
-        self._cur_obj_prio = b_prio
+        s[:, 80] = has_pr.float()
+        s[:, 81] = pr_afford.float()
+        s[:, 82] = torch.where(has_pr, (torch.log1p(pr_cost.clamp(min=0.0) / 250.0) / POINTS_LOG_DENOM).clamp(0.0, 1.0), 0.0)
+        s[:, 83] = (has_pr & (pr_kind == 0)).float()  # door
+        s[:, 84] = (has_pr & (pr_kind == 1)).float()  # power
+        s[:, 85] = (has_pr & (pr_kind == 2)).float()  # perk
+        s[:, 86] = (has_pr & (pr_kind == 3)).float()  # pap
+        s[:, 87] = (has_pr & (pr_kind == 6)).float()  # armor_bench (Armor / Monkey Bombs)
+        s[:, 88] = (has_pr & ((pr_kind == 7) | pr_is_wb_ammo)).float()  # ammo_refill
+        s[:, 89] = (has_pr & (pr_kind == 4) & (~pr_is_wb_ammo)).float()  # wallbuy_gun
+        s[:, 90] = (has_pr & (pr_kind == 5)).float()  # mysterybox
+        s[:, 91] = torch.where(has_pr, pr_delta.clamp(-1.0, 1.0), 0.0)
 
-        # Bank 4 (61..63): Nearest Power-Up drop
+        self.last_has_prompt = s[:, 80]
+        self.last_prompt_afford = s[:, 81]
+
+        # Bank 6 (92..111): Unbiased Bunker GPS, door bits & raw closest-geometry beacons
+        s[:, 92] = (self.px / 40.0).clamp(-1.0, 1.0)
+        s[:, 93] = ((self.pz + 12.0) / 36.0).clamp(-1.0, 1.0)
+        s[:, 94] = sin_y
+        s[:, 95] = cos_y
+        s[:, 96:102] = self.doors_open.float()
+
+        # Nearest Power-Up Drop (102..104)
         pdx = self.pu_x - self.px[:, None]
         pdz = self.pu_z - self.pz[:, None]
         pd2 = torch.where(self.pu_active, pdx * pdx + pdz * pdz, torch.full_like(pdx, 1e9))
@@ -1382,15 +1495,41 @@ class VectorizedZombiesEnv:
         np_dz = pdz[row_idx, p_idx]
         np_d = torch.sqrt(p_near_d2.clamp(min=1e-8))
         inv_np = torch.where(np_d > 1e-4, 1.0 / np_d, torch.zeros_like(np_d))
+        s[:, 102] = torch.where(has_pu, (np_d / DROP_MAX_RANGE).clamp(0.0, 1.0), 1.0)
+        s[:, 103] = torch.where(has_pu, ((np_dx * right_x + np_dz * right_z) * inv_np).clamp(-1.0, 1.0), 0.0)
+        s[:, 104] = torch.where(has_pu, ((np_dx * fwd_x + np_dz * fwd_z) * inv_np).clamp(-1.0, 1.0), 0.0)
 
-        s[:, 61] = torch.where(has_pu, (np_d / DROP_MAX_RANGE).clamp(0.0, 1.0), torch.ones(B, device=dev))
-        s[:, 62] = torch.where(has_pu, ((np_dx * right_x + np_dz * right_z) * inv_np).clamp(-1.0, 1.0), torch.zeros(B, device=dev))
-        s[:, 63] = torch.where(has_pu, ((np_dx * fwd_x + np_dz * fwd_z) * inv_np).clamp(-1.0, 1.0), torch.zeros(B, device=dev))
+        # Nearest Closed Border Door (105..107) — purely closest Euclidean geometry!
+        door_valid = prompt_valid[:, : self.num_doors]
+        dd2 = torch.where(door_valid, od2[:, : self.num_doors], torch.full((B, self.num_doors), 1e9, device=dev))
+        d_near_d2, d_idx = dd2.min(dim=1)
+        has_d = d_near_d2 < 1e8
+        nd_dx = odx[row_idx, d_idx]
+        nd_dz = odz[row_idx, d_idx]
+        nd_d = torch.sqrt(d_near_d2.clamp(min=1e-8))
+        inv_nd = torch.where(nd_d > 1e-4, 1.0 / nd_d, torch.zeros_like(nd_d))
+        s[:, 105] = torch.where(has_d, (nd_d / BEACON_MAX_RANGE).clamp(0.0, 1.0), 1.0)
+        s[:, 106] = torch.where(has_d, ((nd_dx * right_x + nd_dz * right_z) * inv_nd).clamp(-1.0, 1.0), 0.0)
+        s[:, 107] = torch.where(has_d, ((nd_dx * fwd_x + nd_dz * fwd_z) * inv_nd).clamp(-1.0, 1.0), 0.0)
 
+        # Nearest Available Station (108..110) — purely closest Euclidean geometry!
+        sd2 = torch.where(station_av, od2, torch.full_like(od2, 1e9))
+        s_near_d2, s_idx = sd2.min(dim=1)
+        has_st = s_near_d2 < 1e8
+        ns_dx = odx[row_idx, s_idx]
+        ns_dz = odz[row_idx, s_idx]
+        ns_d = torch.sqrt(s_near_d2.clamp(min=1e-8))
+        inv_ns = torch.where(ns_d > 1e-4, 1.0 / ns_d, torch.zeros_like(ns_d))
+        s[:, 108] = torch.where(has_st, (ns_d / BEACON_MAX_RANGE).clamp(0.0, 1.0), 1.0)
+        s[:, 109] = torch.where(has_st, ((ns_dx * right_x + ns_dz * right_z) * inv_ns).clamp(-1.0, 1.0), 0.0)
+        s[:, 110] = torch.where(has_st, ((ns_dx * fwd_x + ns_dz * fwd_z) * inv_ns).clamp(-1.0, 1.0), 0.0)
+
+        # Vertical elevation Y (111)
+        s[:, 111] = (self.py / 1.5).clamp(0.0, 1.0)
         return s
 
     def get_privileged_state(self) -> torch.Tensor:
-        """16-dim privileged state vector for the Asymmetric PPO Value Critic (discarded on export)."""
+        """20-dim privileged state vector for the Asymmetric PPO Value Critic (discarded on export)."""
         B = self.B
         dev = self.device
         p = torch.zeros((B, CRITIC_PRIVILEGED_SIZE), dtype=torch.float32, device=dev)
@@ -1405,56 +1544,154 @@ class VectorizedZombiesEnv:
         p[:, 5] = self.doors_open.float().sum(dim=1) / float(self.num_doors)
         p[:, 6] = self.perks_bought_cnt / 8.0
         p[:, 7] = self.w_pap_tier.float() / 3.0
-        p[:, 8] = self.best_weapon_tier
+        p[:, 8] = self.best_weapon_power
         p[:, 9] = ((self.round_num >= 5) & ((self.round_num % 5) == 0)).float()
         p[:, 10] = (self.z_alive & (self.z_is_brute | (self.z_is_boss > 0))).any(dim=1).float()
         p[:, 11] = (self.armor / MAX_PLAYER_ARMOR).clamp(0.0, 1.0)
         p[:, 12] = (self.pap_state == 2).float()
         p[:, 13] = (self.insta_kill_t > 0.0).float()
-        p[:, 14] = float(self.stage) / 3.0
+        p[:, 14] = self.is_trap_ep.float()
         p[:, 15] = (self.ep_steps.float() / max(1.0, float(self.max_episode_steps))).clamp(0.0, 1.0)
+        p[:, 16] = self.monkey_bombs / MAX_MONKEY_BOMBS
+        p[:, 17] = (self.monkey_timer > 0.0).float()
+        p[:, 18] = self.hit_grace_t / HIT_GRACE_DURATION
+        p[:, 19] = (self.slides_cnt / 30.0).clamp(0.0, 1.0)
         return p
 
+    def get_rnd_features(self) -> torch.Tensor:
+        """32-dim rich exploration state vector for RND Intrinsic Curiosity (drives vent/slide/room/high-round discovery!)."""
+        B = self.B
+        dev = self.device
+        f = torch.zeros((B, RND_FEAT_SIZE), dtype=torch.float32, device=dev)
+        p_zone = self._get_zone_idx(self.px, self.pz)
+        spd = torch.sqrt(self.vx * self.vx + self.vz * self.vz + 1e-8)
+
+        f[:, 0] = (self.px / 40.0).clamp(-1.0, 1.0)
+        f[:, 1] = ((self.pz + 12.0) / 36.0).clamp(-1.0, 1.0)
+        f[:, 2] = (self.py / 1.5).clamp(0.0, 1.0)
+        f[:, 3:9] = self.doors_open.float()
+        for zi in range(NUM_ZONES):
+            f[:, 9 + zi] = (p_zone == zi).float()
+        f[:, 15] = self.is_sliding.float()
+        f[:, 16] = self.is_crouching.float()
+        f[:, 17] = (~self.is_grounded).float()
+        f[:, 18] = (self.hit_grace_t > 0.0).float()
+        f[:, 19] = self.power_on.float()
+        f[:, 20] = (self.perks_bought_cnt / 8.0).clamp(0.0, 1.0)
+        f[:, 21] = (self.w_pap_tier.float() / 3.0).clamp(0.0, 1.0)
+        f[:, 22] = self._w_power(self.w_idx, self.w_pap_tier)
+        f[:, 23] = (self.armor / MAX_PLAYER_ARMOR).clamp(0.0, 1.0)
+        f[:, 24] = (self.monkey_timer > 0.0).float()
+        f[:, 25] = (self.z_alive & (self.z_is_boss > 0)).any(dim=1).float()
+        f[:, 26] = (self.round_num.float() / 25.0).clamp(0.0, 1.5)
+        f[:, 27] = (self.z_alive.float().sum(dim=1) / float(MAX_ZOMBIES)).clamp(0.0, 1.0)
+        f[:, 28] = self.last_has_prompt
+        f[:, 29] = self.last_prompt_afford
+        f[:, 30] = self.last_best_head_align
+        f[:, 31] = (spd / MAX_PLAYER_VEL_NORM).clamp(0.0, 1.0)
+        return f
+
     # ========================================================================
-    # Batched Sliding Collisions (Player & Zombies)
+    # 3D Height-Aware Sliding Collisions (Player with Vents/Jumps + Zombies)
     # ========================================================================
 
-    def _slide_resolve_player(self, x: torch.Tensor, z: torch.Tensor, dx: torch.Tensor, dz: torch.Tensor, radius: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        active_col = self._active_walk_mask()  # [B, C]
-        r = radius
+    def _has_headroom_to_stand(self) -> torch.Tensor:
+        r = PLAYER_RADIUS - 0.02
+        check_min_y = (self.py + SLIDE_HEIGHT * 0.9)[:, None]
+        check_max_y = (self.py + STANDING_HEIGHT)[:, None]
+        active = self._active_walk_mask()
+        hit = (
+            active
+            & ((self.px[:, None] + r) > self.wcol_min_x[None, :])
+            & ((self.px[:, None] - r) < self.wcol_max_x[None, :])
+            & ((self.pz[:, None] + r) > self.wcol_min_z[None, :])
+            & ((self.pz[:, None] - r) < self.wcol_max_z[None, :])
+            & (check_max_y > self.wcol_min_y[None, :])
+            & (check_min_y < self.wcol_max_y[None, :])
+        )
+        return (~hit.any(dim=1)) & ((self.py + STANDING_HEIGHT) <= CEILING_Y)
 
-        cand_x = x + dx
+    def _move_and_collide_player_3d(
+        self,
+        dx: torch.Tensor,
+        dy: torch.Tensor,
+        dz: torch.Tensor,
+        height: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Exact 3D separate-axis AABB collision matching PlayerController.moveAndCollide() 1:1!"""
+        active = self._active_walk_mask()
+        r = PLAYER_RADIUS
+        v_min_y = (self.py + 0.08)[:, None]
+        v_max_y = (self.py + height - 0.04)[:, None]
+        y_overlap = (v_max_y > self.wcol_min_y[None, :]) & (v_min_y < self.wcol_max_y[None, :])
+        col_xz = active & y_overlap
+
+        cand_x = self.px + dx
         hit_x = (
-            active_col
+            col_xz
             & ((cand_x[:, None] + r) > self.wcol_min_x[None, :])
             & ((cand_x[:, None] - r) < self.wcol_max_x[None, :])
-            & ((z[:, None] + r) > self.wcol_min_z[None, :])
-            & ((z[:, None] - r) < self.wcol_max_z[None, :])
+            & ((self.pz[:, None] + r) > self.wcol_min_z[None, :])
+            & ((self.pz[:, None] - r) < self.wcol_max_z[None, :])
         )
         blocked_x = hit_x.any(dim=1)
-        nx = torch.where(blocked_x, x, cand_x).clamp(-39.4, 25.4)
+        nx = torch.where(blocked_x, self.px, cand_x).clamp(-39.4, 25.4)
 
-        cand_z = z + dz
+        cand_z = self.pz + dz
         hit_z = (
-            active_col
+            col_xz
             & ((nx[:, None] + r) > self.wcol_min_x[None, :])
             & ((nx[:, None] - r) < self.wcol_max_x[None, :])
             & ((cand_z[:, None] + r) > self.wcol_min_z[None, :])
             & ((cand_z[:, None] - r) < self.wcol_max_z[None, :])
         )
         blocked_z = hit_z.any(dim=1)
-        nz = torch.where(blocked_z, z, cand_z).clamp(-45.4, 21.4)
+        nz = torch.where(blocked_z, self.pz, cand_z).clamp(-45.4, 21.4)
 
-        return nx, nz, (blocked_x | blocked_z)
+        # Vertical Y resolution (floor, ceiling, landing on crates/sandbags!)
+        prev_y = self.py
+        ny = self.py + dy
+        grounded = ny <= 0.0
+        ny = ny.clamp(min=0.0)
+        ceil_hit = (ny + height) > CEILING_Y
+        ny = torch.where(ceil_hit, CEILING_Y - height, ny)
+
+        xz_in = (
+            active
+            & ((nx[:, None] + r) > (self.wcol_min_x[None, :] + 0.01))
+            & ((nx[:, None] - r) < (self.wcol_max_x[None, :] - 0.01))
+            & ((nz[:, None] + r) > (self.wcol_min_z[None, :] + 0.01))
+            & ((nz[:, None] - r) < (self.wcol_max_z[None, :] - 0.01))
+            & ((ny[:, None] + height[:, None]) > self.wcol_min_y[None, :])
+            & (ny[:, None] < self.wcol_max_y[None, :])
+        )
+        land_mask = xz_in & (dy[:, None] <= 0.0) & (prev_y[:, None] >= (self.wcol_max_y[None, :] - 0.16))
+        if land_mask.any():
+            top_y = torch.where(land_mask, self.wcol_max_y[None, :], torch.full_like(self.wcol_max_y[None, :], -1.0)).max(dim=1).values
+            landed_box = top_y >= 0.0
+            ny = torch.where(landed_box, top_y, ny)
+            grounded = grounded | landed_box
+
+        head_hit = xz_in & (dy[:, None] > 0.0) & ((prev_y + height)[:, None] <= (self.wcol_min_y[None, :] + 0.16))
+        if head_hit.any():
+            bot_y = torch.where(head_hit, self.wcol_min_y[None, :], torch.full_like(self.wcol_min_y[None, :], 99.0)).min(dim=1).values
+            hit_ceil_box = bot_y < 50.0
+            ny = torch.where(hit_ceil_box, (bot_y - height).clamp(min=0.0), ny)
+            ceil_hit = ceil_hit | hit_ceil_box
+
+        return nx, ny, nz, grounded, (blocked_x | blocked_z)
 
     def _slide_resolve_zombies(self, zx: torch.Tensor, zz: torch.Tensor, dx: torch.Tensor, dz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Batched separate-axis AABB collision for all [B, MAX_ZOMBIES] zombies simultaneously!"""
+        """Height-aware AABB zombie collision: upright zombies (1.78m) are BLOCKED by 1.45m crouch vents!"""
         active_col = self._active_walk_mask()[:, None, :]  # [B, 1, C]
-        r = self.z_radius[:, :, None]  # [B, Z, 1]
+        r = self.z_radius[:, :, None]
+        # Upright zombies (height 1.78m) hit vent headers (minY=1.45); Hellhounds (height 0.90m) fit under!
+        z_y_ok = (self.wcol_max_y[None, None, :] > 0.12) & (self.wcol_min_y[None, None, :] < self.z_height[:, :, None])
+        col = active_col & z_y_ok
 
         cand_x = zx + dx
         hit_x = (
-            active_col
+            col
             & ((cand_x[:, :, None] + r) > self.wcol_min_x[None, None, :])
             & ((cand_x[:, :, None] - r) < self.wcol_max_x[None, None, :])
             & ((zz[:, :, None] + r) > self.wcol_min_z[None, None, :])
@@ -1464,7 +1701,7 @@ class VectorizedZombiesEnv:
 
         cand_z = zz + dz
         hit_z = (
-            active_col
+            col
             & ((nx[:, :, None] + r) > self.wcol_min_x[None, None, :])
             & ((nx[:, :, None] - r) < self.wcol_max_x[None, None, :])
             & ((cand_z[:, :, None] + r) > self.wcol_min_z[None, None, :])
@@ -1474,26 +1711,23 @@ class VectorizedZombiesEnv:
         return nx, nz
 
     # ========================================================================
-    # Main Simulation Step (20 Hz, Exact Sim Fidelity + Anti-Hack Rewards)
+    # Main Simulation Step (20 Hz, Full Human Controller + Sparse-Dominant Rewards!)
     # ========================================================================
 
     def step(self, outputs: torch.Tensor, auto_reset: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         B = self.B
         dev = self.device
         dt = self.dt
-        row_idx = torch.arange(B, device=dev)
+        row_idx = self.row_idx
 
         alive_env = ~self.done
-        alive_f = alive_env.float()
         reward = torch.zeros(B, dtype=torch.float32, device=dev)
 
-        # Decode actions (clean 0.5 Bernoulli thresholds matching Sensors.ts 1:1!)
+        # Decode full 15-output human controller (clean 0.5 thresholds matching Sensors.ts 1:1!)
         move_fwd = outputs[:, 0].clamp(-1.0, 1.0)
         move_str = outputs[:, 1].clamp(-1.0, 1.0)
-        turn_yaw_raw = outputs[:, 2].clamp(-1.0, 1.0)
-        aim_pitch_raw = outputs[:, 3].clamp(-1.0, 1.0)
-        turn_yaw = turn_yaw_raw * MAX_TURN_YAW_RATE
-        aim_pitch = aim_pitch_raw * MAX_AIM_PITCH_RATE
+        turn_yaw = outputs[:, 2].clamp(-1.0, 1.0) * MAX_TURN_YAW_RATE
+        aim_pitch = outputs[:, 3].clamp(-1.0, 1.0) * MAX_AIM_PITCH_RATE
 
         wants_sprint = outputs[:, 4] > 0.5
         wants_fire = outputs[:, 5] > 0.5
@@ -1503,10 +1737,21 @@ class VectorizedZombiesEnv:
         wants_interact = outputs[:, 9] > 0.5
         wants_grenade = outputs[:, 10] > 0.5
         wants_switch = outputs[:, 11] > 0.5
+        wants_jump = outputs[:, 12] > 0.5
+        wants_crouch = outputs[:, 13] > 0.5
+        wants_monkey = outputs[:, 14] > 0.5
 
-        # 1. Camera Look & Vestibular Horizon Stabilization (matches PlayerController.ts 1:1)
+        jump_press = wants_jump & (~self.prev_jump)
+        crouch_press = wants_crouch & (~self.prev_crouch)
+        sprint_press = wants_sprint & (~self.prev_sprint)
+        monkey_press = wants_monkey & (~self.prev_monkey)
+        self.prev_jump = wants_jump
+        self.prev_crouch = wants_crouch
+        self.prev_sprint = wants_sprint
+        self.prev_monkey = wants_monkey
+
+        # 1. Camera Look
         self.yaw = torch.where(alive_env, self.yaw + turn_yaw * dt, self.yaw)
-        # Keep yaw wrapped in [-pi, pi]
         self.yaw = torch.atan2(torch.sin(self.yaw), torch.cos(self.yaw))
         self.pitch = torch.where(
             alive_env,
@@ -1514,14 +1759,16 @@ class VectorizedZombiesEnv:
             self.pitch,
         )
 
-        # 2. Timers, Machine State Machines & Health Regeneration
+        # 2. Timers, Hit-Grace i-frames, Machine State Machines & Health Regen
         self.ep_steps = self.ep_steps + alive_env.long()
-        self.survival_t = self.survival_t + alive_f * dt
+        self.survival_t = self.survival_t + alive_env.float() * dt
         self.fire_cd = (self.fire_cd - dt).clamp(min=0.0)
         self.knife_cd = (self.knife_cd - dt).clamp(min=0.0)
         self.interact_cd = (self.interact_cd - dt).clamp(min=0.0)
         self.grenade_cd = (self.grenade_cd - dt).clamp(min=0.0)
         self.switch_cd = (self.switch_cd - dt).clamp(min=0.0)
+        self.hit_grace_t = (self.hit_grace_t - dt).clamp(min=0.0)
+        self.slide_cd = (self.slide_cd - dt).clamp(min=0.0)
         self.insta_kill_t = (self.insta_kill_t - dt).clamp(min=0.0)
         self.double_pts_t = (self.double_pts_t - dt).clamp(min=0.0)
         self.dmg_cd = self.dmg_cd + dt
@@ -1542,51 +1789,198 @@ class VectorizedZombiesEnv:
         pap_expire = alive_env & (self.pap_state == 2) & (self.pap_timer <= 0.0)
         self.pap_state = torch.where(pap_expire, torch.zeros_like(self.pap_state), self.pap_state)
 
-        has_qr_regen = (self.perks_mask & PERK_BIT["quick_revive"]) != 0
-        regen_delay = torch.where(has_qr_regen, torch.full_like(self.dmg_cd, 2.0), torch.full_like(self.dmg_cd, HEALTH_REGEN_DELAY))
+        has_qr = (self.perks_mask & PERK_BIT["quick_revive"]) != 0
+        regen_delay = torch.where(has_qr, torch.full_like(self.dmg_cd, 2.1), torch.full_like(self.dmg_cd, HEALTH_REGEN_DELAY))
         regen_ok = alive_env & (self.dmg_cd >= regen_delay) & (self.hp < self.max_hp)
         self.hp = torch.where(regen_ok, (self.hp + self.max_hp * 0.48 * dt).clamp(max=self.max_hp), self.hp)
 
-        # 3. Movement, Sprint Stamina & Sliding AABB Collisions (matches PlayerController.ts 1:1)
+        # 3. Full Human Stance: Tactical Sprint-Slide, Slide-Cancel #1/#2, Crouch, Jump & 3D Collision
         has_stamin = (self.perks_mask & PERK_BIT["stamin_up"]) != 0
-        sprinting = alive_env & wants_sprint & (~wants_ads) & (move_fwd > 0.2) & (~self.sprint_exhausted) & (self.stamina > 0.01)
-        self.sprint_regen_delay = torch.where(sprinting, torch.full_like(self.sprint_regen_delay, 0.55), (self.sprint_regen_delay - dt).clamp(min=0.0))
-        can_regen_stam = (~sprinting) & (self.sprint_regen_delay <= 0.0)
+        has_phd = (self.perks_mask & PERK_BIT["phd_slider"]) != 0
+        sin_y = torch.sin(self.yaw)
+        cos_y = torch.cos(self.yaw)
+        fwd_x, fwd_z = -sin_y, -cos_y
+        right_x, right_z = cos_y, -sin_y
+
+        # Initiate Tactical Sprint-Slide
+        start_slide = (
+            alive_env
+            & crouch_press
+            & (~self.is_sliding)
+            & self.is_sprinting
+            & self.is_grounded
+            & (self.slide_cd <= 0.0)
+            & (self.stamina >= SLIDE_STAMINA_COST)
+        )
+        if start_slide.any():
+            v_len = torch.sqrt(self.vx * self.vx + self.vz * self.vz + 1e-8)
+            s_dx = torch.where(v_len > 0.25, self.vx / v_len, fwd_x)
+            s_dz = torch.where(v_len > 0.25, self.vz / v_len, fwd_z)
+            self.slide_dir_x = torch.where(start_slide, s_dx, self.slide_dir_x)
+            self.slide_dir_z = torch.where(start_slide, s_dz, self.slide_dir_z)
+            self.is_sliding = self.is_sliding | start_slide
+            self.is_crouching = self.is_crouching | start_slide
+            self.is_sprinting = self.is_sprinting & (~start_slide)
+            self.slide_timer = torch.where(start_slide, torch.full_like(self.slide_timer, SLIDE_DURATION), self.slide_timer)
+            self.phd_blast_used = torch.where(start_slide, torch.zeros_like(self.phd_blast_used), self.phd_blast_used)
+            self.stamina = torch.where(start_slide, (self.stamina - SLIDE_STAMINA_COST).clamp(min=0.0), self.stamina)
+            self.sprint_regen_delay = torch.where(start_slide, torch.full_like(self.sprint_regen_delay, 0.55), self.sprint_regen_delay)
+            init_spd = torch.where(has_stamin, SLIDE_INIT_SPEED_STAMIN, SLIDE_INIT_SPEED)
+            self.vx = torch.where(start_slide, self.slide_dir_x * init_spd, self.vx)
+            self.vz = torch.where(start_slide, self.slide_dir_z * init_spd, self.vz)
+            self.slides_cnt += start_slide.float()
+
+        # Active Slide Update & Slide-Cancel #1 (Jump) / #2 (Sprint after 0.22s)
+        headroom = self._has_headroom_to_stand()
+        was_sliding = self.is_sliding & (~start_slide)
+        slide_elapsed = SLIDE_DURATION - self.slide_timer
+        sc_jump = alive_env & was_sliding & jump_press & self.is_grounded & headroom
+        sc_sprint = (
+            alive_env
+            & was_sliding
+            & (~sc_jump)
+            & sprint_press
+            & (slide_elapsed >= SLIDE_CANCEL_SPRINT_MIN)
+            & (~self.sprint_exhausted)
+            & (self.stamina > 0.01)
+            & headroom
+        )
+        self.slide_timer = torch.where(was_sliding & (~sc_jump) & (~sc_sprint), (self.slide_timer - dt).clamp(min=0.0), self.slide_timer)
+        slide_end = was_sliding & (sc_jump | sc_sprint | (self.slide_timer <= 0.0))
+        self.is_sliding = self.is_sliding & (~slide_end)
+        self.slide_timer = torch.where(slide_end, torch.zeros_like(self.slide_timer), self.slide_timer)
+        self.slide_cd = torch.where(slide_end, torch.full_like(self.slide_cd, SLIDE_COOLDOWN), self.slide_cd)
+        self.vy = torch.where(sc_jump, torch.full_like(self.vy, JUMP_VELOCITY), self.vy)
+        self.is_grounded = torch.where(sc_jump, torch.zeros_like(self.is_grounded), self.is_grounded)
+        self.jumps_cnt += sc_jump.float()
+
+        # PhD Slider Explosive Shockwave (4.0m radius, 450 + round*95 dmg, 14.5 knockback!)
+        pts_mult = torch.where(self.double_pts_t > 0.0, 2.0, 1.0)
+        insta = self.insta_kill_t > 0.0
+        can_phd = alive_env & self.is_sliding & has_phd & (~self.phd_blast_used)
+        if can_phd.any():
+            z_dx_p = self.z_x - self.px[:, None]
+            z_dz_p = self.z_z - self.pz[:, None]
+            z_d2_p = z_dx_p * z_dx_p + z_dz_p * z_dz_p
+            hit_near_z = (self.z_alive & (z_d2_p <= 1.65 * 1.65)).any(dim=1)
+            do_phd = can_phd & hit_near_z
+            if do_phd.any():
+                self.phd_blast_used = self.phd_blast_used | do_phd
+                self.phd_blasts_cnt += do_phd.float()
+                in_phd = do_phd[:, None] & self.z_alive & (z_d2_p <= 4.0 * 4.0)
+                zd_p = torch.sqrt(z_d2_p.clamp(min=1e-6))
+                phd_dmg = (450.0 + self.round_num.float() * 95.0)[:, None]
+                phd_dmg = torch.where(insta[:, None] & (self.z_is_boss == 0), torch.full_like(z_d2_p, 99999.0), phd_dmg)
+                prev_al = self.z_alive.clone()
+                self.z_hp = torch.where(in_phd, self.z_hp - phd_dmg, self.z_hp)
+                # Violent radial knockback clears cornered zombies out of the way!
+                kb_scale = torch.where(self.z_is_boss > 0, 0.35, 1.0) * 14.5
+                self.z_kb_x = torch.where(in_phd, self.z_kb_x + (z_dx_p / zd_p) * kb_scale, self.z_kb_x)
+                self.z_kb_z = torch.where(in_phd, self.z_kb_z + (z_dz_p / zd_p) * kb_scale, self.z_kb_z)
+                phd_killed = prev_al & in_phd & (self.z_hp <= 0.0)
+                self.z_alive = self.z_alive & (~phd_killed)
+                pk_cnt = phd_killed.float().sum(dim=1)
+                self.kills += pk_cnt
+                self.grenade_kills += pk_cnt
+                self.points += pk_cnt * 60.0 * pts_mult
+                self.total_points += pk_cnt * 60.0 * pts_mult
+                reward += pk_cnt * 2.6
+
+        # Normal Crouch & Sprint transitions (when NOT sliding)
+        not_sl = ~self.is_sliding
+        want_cr = alive_env & not_sl & wants_crouch
+        self.is_crouching = torch.where(
+            self.is_sliding,
+            torch.ones_like(self.is_crouching),
+            torch.where(want_cr, torch.ones_like(self.is_crouching), torch.where(headroom, torch.zeros_like(self.is_crouching), self.is_crouching)),
+        )
+        can_sprint = (
+            alive_env
+            & not_sl
+            & (~wants_ads)
+            & (wants_sprint | sc_sprint)
+            & ((move_fwd > 0.2) | sc_sprint)
+            & (~self.sprint_exhausted)
+            & (self.stamina > 0.01)
+            & ((~self.is_crouching) | headroom)
+        )
+        self.is_crouching = torch.where(can_sprint & headroom, torch.zeros_like(self.is_crouching), self.is_crouching)
+        self.is_sprinting = can_sprint & (~self.is_crouching)
+
+        self.sprint_regen_delay = torch.where(self.is_sprinting, torch.full_like(self.sprint_regen_delay, 0.55), (self.sprint_regen_delay - dt).clamp(min=0.0))
+        can_regen_stam = (~self.is_sprinting) & (~self.is_sliding) & (self.sprint_regen_delay <= 0.0)
         self.stamina = torch.where(
-            sprinting,
+            self.is_sprinting,
             (self.stamina - 24.0 * dt).clamp(min=0.0),
             torch.where(can_regen_stam, (self.stamina + torch.where(has_stamin, 36.0, 26.0) * dt).clamp(max=self.max_stamina), self.stamina),
         )
         self.sprint_exhausted = torch.where(self.stamina <= 0.01, torch.ones_like(self.sprint_exhausted), self.sprint_exhausted)
         self.sprint_exhausted = torch.where(self.stamina >= 20.0, torch.zeros_like(self.sprint_exhausted), self.sprint_exhausted)
 
+        # Velocity computation (Slide exponential decay vs Ground/Air movement)
         w_mult = self.w_move[self.w_idx]
-        speed = BASE_WALK_SPEED * w_mult * torch.where(has_stamin, 1.18, 1.0)
-        speed = torch.where(sprinting, speed * SPRINT_MULT, torch.where(wants_ads, speed * ADS_MULT, speed))
+        st_mult = torch.where(has_stamin, 1.18, 1.0)
+        base_spd = BASE_WALK_SPEED * w_mult * st_mult
 
-        sin_y = torch.sin(self.yaw)
-        cos_y = torch.cos(self.yaw)
-        fwd_x, fwd_z = -sin_y, -cos_y
-        right_x, right_z = cos_y, -sin_y
+        # Slide speed decay
+        sl_init = torch.where(has_stamin, SLIDE_INIT_SPEED_STAMIN, SLIDE_INIT_SPEED)
+        sl_end = base_spd * CROUCH_MULT
+        sl_prog = (1.0 - self.slide_timer / SLIDE_DURATION).clamp(0.0, 1.0)
+        exp_floor = math.exp(-2.8)
+        sl_ratio = (torch.exp(-2.8 * sl_prog) - exp_floor) / (1.0 - exp_floor)
+        sl_spd = sl_end + (sl_init - sl_end) * sl_ratio
+        st_x = self.slide_dir_x - self.slide_dir_z * move_str * 0.25
+        st_z = self.slide_dir_z + self.slide_dir_x * move_str * 0.25
+        st_len = torch.sqrt(st_x * st_x + st_z * st_z + 1e-8)
+        sl_vx = (st_x / st_len) * sl_spd
+        sl_vz = (st_z / st_len) * sl_spd
 
+        # Walk / Sprint / Crouch / ADS velocity
+        walk_spd = torch.where(
+            self.is_sprinting,
+            base_spd * SPRINT_MULT,
+            torch.where(self.is_crouching, base_spd * CROUCH_MULT, torch.where(wants_ads, base_spd * ADS_MULT, base_spd)),
+        )
         wish_x = fwd_x * move_fwd + right_x * move_str
         wish_z = fwd_z * move_fwd + right_z * move_str
         wish_mag = torch.sqrt(wish_x * wish_x + wish_z * wish_z + 1e-8)
         has_move = (move_fwd.abs() > 0.05) | (move_str.abs() > 0.05)
-        tx = torch.where(has_move, (wish_x / wish_mag.clamp(min=1e-4)) * speed, torch.zeros_like(wish_x))
-        tz = torch.where(has_move, (wish_z / wish_mag.clamp(min=1e-4)) * speed, torch.zeros_like(wish_z))
+        tx = torch.where(has_move, (wish_x / wish_mag.clamp(min=1e-4)) * walk_spd, torch.zeros_like(wish_x))
+        tz = torch.where(has_move, (wish_z / wish_mag.clamp(min=1e-4)) * walk_spd, torch.zeros_like(wish_z))
 
-        resp = torch.where(has_move, torch.full((B,), 18.0, device=dev), torch.full((B,), 15.0, device=dev))
+        resp = torch.where(self.is_grounded, torch.where(has_move, 18.0, 15.0), torch.full((B,), 5.5, device=dev))
         blend = 1.0 - torch.exp(-resp * dt)
-        self.vx = torch.where(alive_env, self.vx + (tx - self.vx) * blend, torch.zeros_like(self.vx))
-        self.vz = torch.where(alive_env, self.vz + (tz - self.vz) * blend, torch.zeros_like(self.vz))
+        norm_vx = self.vx + (tx - self.vx) * blend
+        norm_vz = self.vz + (tz - self.vz) * blend
 
+        self.vx = torch.where(alive_env, torch.where(self.is_sliding, sl_vx, norm_vx), torch.zeros_like(self.vx))
+        self.vz = torch.where(alive_env, torch.where(self.is_sliding, sl_vz, norm_vz), torch.zeros_like(self.vz))
+
+        # Normal Jump (when grounded & not sliding)
+        do_jump = alive_env & not_sl & jump_press & self.is_grounded
+        self.is_crouching = torch.where(do_jump & headroom, torch.zeros_like(self.is_crouching), self.is_crouching)
+        self.vy = torch.where(do_jump, torch.full_like(self.vy, JUMP_VELOCITY), self.vy)
+        self.is_grounded = torch.where(do_jump, torch.zeros_like(self.is_grounded), self.is_grounded)
+        self.jumps_cnt += do_jump.float()
+
+        # Gravity + 3D Height-Aware Move & Collide
+        self.vy = torch.where(alive_env, self.vy + GRAVITY * dt, torch.zeros_like(self.vy))
         old_px, old_pz = self.px.clone(), self.pz.clone()
-        nx, nz, blocked = self._slide_resolve_player(self.px, self.pz, self.vx * dt, self.vz * dt, PLAYER_RADIUS)
+        p_height = self._player_height()
+        nx, ny, nz, grounded, blocked = self._move_and_collide_player_3d(self.vx * dt, self.vy * dt, self.vz * dt, p_height)
         self.px = torch.where(alive_env, nx, self.px)
+        self.py = torch.where(alive_env, ny, self.py)
         self.pz = torch.where(alive_env, nz, self.pz)
+        self.is_grounded = torch.where(alive_env, grounded, self.is_grounded)
+        self.vy = torch.where(grounded & (self.vy < 0.0), torch.zeros_like(self.vy), self.vy)
 
-        # Exact 20 Hz stuck detector (matches GameEngine.ts & HeadlessSim.ts 1:1)
+        # Track crouch-vent zone crossings (telemetry only — zero hardcoded shaping!)
+        cur_z_idx = self._get_zone_idx(self.px, self.pz)
+        vent_cross = alive_env & (cur_z_idx != self.last_zone_idx) & (self.is_crouching | self.is_sliding)
+        self.vent_passes_cnt += vent_cross.float()
+        self.last_zone_idx = cur_z_idx
+
+        # Exact 20 Hz stuck detector
         disp = torch.sqrt(((self.px - old_px) ** 2 + (self.pz - old_pz) ** 2).clamp(min=1e-12))
         cmd_mag = torch.sqrt(move_fwd * move_fwd + move_str * move_str)
         is_stuck_now = alive_env & (cmd_mag > 0.25) & ((disp / dt) < 0.8)
@@ -1595,21 +1989,16 @@ class VectorizedZombiesEnv:
             (self.stuck_level + dt * 1.2).clamp(max=1.0),
             (self.stuck_level - dt * 2.5).clamp(min=0.0),
         )
-        self.prev_cmd_mag = cmd_mag
-
         moving = alive_env & (wish_mag > 0.15)
         self.nav_move_ticks += moving.float()
         self.nav_clean_ticks += (moving & (~blocked)).float()
+        # Mild wall-humping hygiene ONLY when pressing WASD straight into a solid wall (zero hit-fear or corner-fear!)
+        reward -= (alive_env & (self.stuck_level > 0.35)).float() * 0.04
 
-        # Anti-wall-humping / stuck penalty
-        reward -= (alive_env & (self.stuck_level > 0.30)).float() * 0.08
-        reward -= (moving & blocked).float() * 0.025
-
-        # 4. Weapon Switch (anti-reload-cancel-hack: penalize cancelling active reload or switching into empty gun!)
+        # 4. Weapon Switch
         do_switch = alive_env & wants_switch & (self.switch_cd <= 0.0) & (self.w2_idx >= 0)
         if do_switch.any():
             canceled_reload = do_switch & (self.reload_t > 0.0)
-            switched_to_empty = do_switch & (self.w2_mag <= 0.0)
             old_i, old_pt, old_m, old_r = self.w_idx.clone(), self.w_pap_tier.clone(), self.mag.clone(), self.reserve.clone()
             self.w_idx = torch.where(do_switch, self.w2_idx, self.w_idx)
             self.w_pap_tier = torch.where(do_switch, self.w2_pap_tier, self.w_pap_tier)
@@ -1620,14 +2009,10 @@ class VectorizedZombiesEnv:
             self.w2_mag = torch.where(do_switch, old_m, self.w2_mag)
             self.w2_res = torch.where(do_switch, old_r, self.w2_res)
             self.reload_t = torch.where(do_switch, torch.zeros_like(self.reload_t), self.reload_t)
-            self.reload_start_safe = torch.where(do_switch, torch.zeros_like(self.reload_start_safe), self.reload_start_safe)
-            self.reload_start_low = torch.where(do_switch, torch.zeros_like(self.reload_start_low), self.reload_start_low)
             self.switch_cd = torch.where(do_switch, torch.full_like(self.switch_cd, 0.55), self.switch_cd)
-            reward -= canceled_reload.float() * 0.90
-            reward -= switched_to_empty.float() * 0.35
-            reward -= (do_switch & (old_m > 0.0)).float() * 0.12
+            reward -= canceled_reload.float() * 0.50
 
-        # 5. Reloading (Speed Cola 2x reload speed; reward ONLY on reload COMPLETION, never start!)
+        # 5. Reloading (Speed Cola 2x reload speed)
         cur_mag_max = self._w_mag_max(self.w_idx, self.w_pap_tier)
         has_speed = (self.perks_mask & PERK_BIT["speed_cola"]) != 0
         was_reloading = self.reload_t > 0.0
@@ -1640,8 +2025,7 @@ class VectorizedZombiesEnv:
             self.reserve = torch.where(fin_reload, self.reserve - take, self.reserve)
             self.total_reloads += fin_reload.float()
             self.safe_reloads += (fin_reload & self.reload_start_safe).float()
-            reward += (fin_reload & self.reload_start_low & self.reload_start_safe).float() * 0.70
-            reward += (fin_reload & self.reload_start_low & (~self.reload_start_safe)).float() * 0.25
+            reward += (fin_reload & self.reload_start_low).float() * 0.40
             self.reload_start_safe = torch.where(fin_reload, torch.zeros_like(self.reload_start_safe), self.reload_start_safe)
             self.reload_start_low = torch.where(fin_reload, torch.zeros_like(self.reload_start_low), self.reload_start_low)
 
@@ -1656,25 +2040,15 @@ class VectorizedZombiesEnv:
         if start_reload.any():
             r_dur = self.w_reload[self.w_idx] * torch.where(has_speed, 0.5, 1.0)
             self.reload_t = torch.where(start_reload, r_dur, self.reload_t)
-            is_safe_r = start_reload & (near_d > 2.8)
-            mag_frac = self.mag / cur_mag_max.clamp(min=1.0)
-            self.reload_start_safe = torch.where(start_reload, is_safe_r, self.reload_start_safe)
-            self.reload_start_low = torch.where(start_reload, mag_frac < 0.40, self.reload_start_low)
-            # Zero reward on start (anti-farm!); penalize panic or near-full reload spam
-            reward -= (start_reload & (near_d < 2.0) & (self.mag > 0.0)).float() * 0.25
-            reward -= (start_reload & (mag_frac > 0.70)).float() * 0.30
+            self.reload_start_safe = torch.where(start_reload, near_d > 2.8, self.reload_start_safe)
+            self.reload_start_low = torch.where(start_reload, (self.mag / cur_mag_max.clamp(min=1.0)) < 0.40, self.reload_start_low)
 
-        # Mild nudge against sitting on an empty magazine when reserve ammo is available and not reloading
-        idle_empty = alive_env & (self.mag <= 0.0) & (self.reserve > 0.0) & (self.reload_t <= 0.0)
-        reward -= idle_empty.float() * 0.06
-
-        # 6. Firing with EXPLICIT 3D WALL-OCCLUDED RAYCAST + 3-Tier PaP + Deadshot/PhD/Mule + Wunderwaffe Chain!
-        pts_mult = torch.where(self.double_pts_t > 0.0, 2.0, 1.0)
-        insta = self.insta_kill_t > 0.0
+        # 6. Firing with Strict 3D Wall-Occluded Raycast
         has_dt2 = (self.perks_mask & PERK_BIT["double_tap"]) != 0
         has_dsh = (self.perks_mask & PERK_BIT["deadshot"]) != 0
-        has_phd = (self.perks_mask & PERK_BIT["phd_slider"]) != 0
         has_mule = (self.perks_mask & PERK_BIT["mule_kick"]) != 0
+        eye_y = self._eye_y()
+
         do_fire = alive_env & wants_fire & (self.fire_cd <= 0.0) & (self.reload_t <= 0.0) & (self.mag >= 1.0)
         if do_fire.any():
             rpm = self._w_rpm_val(self.w_idx, self.w_pap_tier) * torch.where(has_dt2, 1.33, 1.0)
@@ -1682,40 +2056,35 @@ class VectorizedZombiesEnv:
             self.mag = torch.where(do_fire, (self.mag - 1.0).clamp(min=0.0), self.mag)
             self.shots_fired += do_fire.float()
 
-            # Weapon spread jitter (ADS tighter than hipfire; Deadshot Daiquiri -40% spread & recoil!)
             dsh_ctrl = torch.where(has_dsh, 0.60, 1.0)
             spread = torch.where(wants_ads, self.w_ads_spread[self.w_idx], self.w_hip_spread[self.w_idx]) * dsh_ctrl
-            sp_yaw = torch.randn(B, device=dev) * spread * 0.55
-            sp_pit = torch.randn(B, device=dev) * spread * 0.55
-            eff_yaw = self.yaw + sp_yaw
-            eff_pit = (self.pitch + sp_pit).clamp(-1.4, 1.4)
+            eff_yaw = self.yaw + torch.randn(B, device=dev) * spread * 0.55
+            eff_pit = (self.pitch + torch.randn(B, device=dev) * spread * 0.55).clamp(-1.4, 1.4)
 
             cos_ep = torch.cos(eff_pit)
             lx = -torch.sin(eff_yaw) * cos_ep
             ly = torch.sin(eff_pit)
             lz = -torch.cos(eff_yaw) * cos_ep
 
-            # Apply authentic permanent recoil climb (PlayerController.applyRecoil: +recoilPitch * 0.18 * Deadshot)
             self.pitch = torch.where(
                 do_fire,
                 (self.pitch + self.w_recoil_p[self.w_idx] * 0.18 * dsh_ctrl).clamp(-0.85, 0.65),
                 self.pitch,
             )
 
-            # 3D wall distance along exact bullet ray! Bullets NEVER pierce walls/doors!
             w_rng = self.w_range[self.w_idx]
             wall_t = self._raycast_3d_walls(
                 self.px[:, None],
-                torch.full((B, 1), PLAYER_EYE_OFFSET, dtype=torch.float32, device=dev),
+                eye_y[:, None],
                 self.pz[:, None],
                 lx[:, None],
                 ly[:, None],
                 lz[:, None],
                 w_rng[:, None],
-            ).squeeze(1)  # [B]
+            ).squeeze(1)
 
-            z_dy_head = self.z_head_y - PLAYER_EYE_OFFSET
-            z_dy_body = self.z_head_y * 0.62 - PLAYER_EYE_OFFSET
+            z_dy_head = self.z_head_y - eye_y[:, None]
+            z_dy_body = self.z_head_y * 0.62 - eye_y[:, None]
 
             proj_h = z_dx * lx[:, None] + z_dy_head * ly[:, None] + z_dz * lz[:, None]
             proj_b = z_dx * lx[:, None] + z_dy_body * ly[:, None] + z_dz * lz[:, None]
@@ -1724,7 +2093,6 @@ class VectorizedZombiesEnv:
             perp_h = torch.sqrt((d3_h - proj_h * proj_h).clamp(min=0.0))
             perp_b = torch.sqrt((d3_b - proj_b * proj_b).clamp(min=0.0))
 
-            # Exact hitbox radii matching ZombieManager.ts (boss weakpoint head radius slightly larger!)
             is_shotgun = (self.w_pellets[self.w_idx] > 1.0)[:, None]
             is_thunder = self.w_is_thunder[self.w_idx]
             base_head_r = torch.where(
@@ -1735,31 +2103,25 @@ class VectorizedZombiesEnv:
             head_rad = torch.where(is_shotgun, base_head_r + 0.12, base_head_r)
             body_rad = torch.where(is_shotgun, self.z_radius + 0.24, self.z_radius + 0.04)
 
-            # STRICT WALL OCCLUSION: proj MUST be < wall_t!
             wall_lim = wall_t[:, None]
             hit_head = self.z_alive & (proj_h > 0.05) & (proj_h < wall_lim) & (perp_h <= head_rad)
             hit_body = self.z_alive & (proj_b > 0.05) & (proj_b < wall_lim) & (perp_b <= body_rad)
 
-            # Thundergun wide cone blast (still blocked by walls via wall_lim)
             if is_thunder.any():
                 cos_cone = proj_b / torch.sqrt(d3_b.clamp(min=1e-6))
-                thunder_hit = is_thunder[:, None] & self.z_alive & (proj_b > 0.05) & (proj_b < wall_lim) & (cos_cone > 0.88)
-                hit_body = hit_body | thunder_hit
+                hit_body = hit_body | (is_thunder[:, None] & self.z_alive & (proj_b > 0.05) & (proj_b < wall_lim) & (cos_cone > 0.88))
 
             any_hit = (hit_head | hit_body) & do_fire[:, None]
-
-            # Penetration support (standard=1, PaP I/II/III=2..5, sniper=4..8, Thundergun=24)
             hit_order = torch.where(any_hit, proj_b, torch.full_like(proj_b, 1e9))
             best_d, best_z = hit_order.min(dim=1)
             did_hit = do_fire & (best_d < 1e8)
 
             pen = self._w_pen_val(self.w_idx, self.w_pap_tier)
-            top_d, top_z = torch.topk(hit_order, k=3, dim=1, largest=False)  # [B, 3]
+            top_d, top_z = torch.topk(hit_order, k=3, dim=1, largest=False)
             pen_ranks = torch.arange(3, device=dev)[None, :]
             valid_top = (top_d < 1e8) & (pen_ranks < pen[:, None])
 
-            base_dmg = self._w_damage(self.w_idx, self.w_pap_tier)
-            base_dmg = base_dmg * torch.where(has_dt2 & (~is_thunder), 2.0, 1.0)
+            base_dmg = self._w_damage(self.w_idx, self.w_pap_tier) * torch.where(has_dt2 & (~is_thunder), 2.0, 1.0)
             pellet_factor = torch.where(
                 self.w_pellets[self.w_idx] > 1.0,
                 (self.w_pellets[self.w_idx] * (1.0 - (best_d / 18.0).clamp(0.0, 0.7))).clamp(min=1.0),
@@ -1776,11 +2138,10 @@ class VectorizedZombiesEnv:
                 z_hit_mask[row_idx, zk] = z_hit_mask[row_idx, zk] | vk
                 z_hs_mask[row_idx, zk] = z_hs_mask[row_idx, zk] | (vk & hit_head[row_idx, zk])
 
-            # Deadshot Daiquiri: +35% headshot & boss weakpoint damage!
             hs_mult = self.w_hs_mult[self.w_idx] * torch.where(has_dsh, 1.35, 1.0)
             dmg_per_z = base_dmg[:, None] * pellet_factor[:, None] * torch.where(z_hs_mask, hs_mult[:, None], torch.ones_like(z_dx))
 
-            # Wunderwaffe DG-2 Chain Lightning (arcs to nearby living zombies within 5.5m!)
+            # Wunderwaffe DG-2 Chain Lightning
             chain_lim = torch.where(self.w_pap_tier > 0, self.w_pap_chain[self.w_idx] + (self.w_pap_tier - 1).clamp(min=0) * 2, self.w_chain[self.w_idx])
             has_chain = did_hit & (chain_lim > 0)
             if has_chain.any():
@@ -1791,11 +2152,10 @@ class VectorizedZombiesEnv:
                 dmg_per_z = torch.where(in_chain, torch.maximum(dmg_per_z, base_dmg[:, None]), dmg_per_z)
                 z_hit_mask = z_hit_mask | in_chain
 
-            # Insta-Kill (never insta-kills full-HP Panzer/Tesla bosses; deals heavy bonus instead!)
             is_boss_col = self.z_is_boss > 0
             dmg_per_z = torch.where(insta[:, None] & (~is_boss_col), torch.full_like(dmg_per_z, 99999.0), dmg_per_z)
 
-            # Explosive splash for Ray Gun / PaP M1911 (PhD Slider grants self-explosive immunity!)
+            # Explosive splash (PhD Slider grants self-explosive immunity!)
             sp_rad = torch.where(self.w_pap_tier > 0, self.w_pap_splash_r[self.w_idx], self.w_splash_r[self.w_idx])
             sp_dmg = self._w_splash_dmg(self.w_idx, self.w_pap_tier)
             has_splash = do_fire & (sp_rad > 0.1)
@@ -1833,25 +2193,24 @@ class VectorizedZombiesEnv:
             self.headshots += hs_kill_cnt
             self.boss_kills += boss_kill_cnt
 
-            # Mule Kick: 20% chance on kill to recover ammo!
             mule_proc = has_mule & (kill_cnt > 0.0) & (torch.rand(B, device=dev) < 0.20)
             if mule_proc.any():
                 max_r_now = self._w_res_max(self.w_idx, self.w_pap_tier)
                 self.reserve = torch.where(mule_proc, (self.reserve + (cur_mag_max * 0.25).clamp(min=2.0)).clamp(max=max_r_now), self.reserve)
 
-            # Track & strongly penalize shooting walls / firing blindly with no LOS!
             missed = do_fire & (~did_hit)
             hit_close_wall = missed & (wall_t < w_rng - 0.5)
             self.wall_shots += hit_close_wall.float()
 
-            reward += did_hit.float() * 0.35 + hs_hit_any.float() * 0.55
-            reward += body_kill_cnt * 2.2 + hs_kill_cnt * 4.2 + boss_kill_cnt * 18.0
-            reward -= missed.float() * 0.16
-            reward -= (hit_close_wall & (self.last_best_head_align < 0.15)).float() * 0.18
+            # Clean outcome-based combat rewards (gentle Stage 1 miss penalty so shooting unlocks fast, crisp S2/S3 wall-hygiene)
+            miss_pen = 0.04 if self.stage == 1 else 0.12
+            wall_pen = 0.07 if self.stage == 1 else 0.18
+            reward += did_hit.float() * 0.42 + hs_hit_any.float() * 0.65
+            reward += body_kill_cnt * 2.4 + hs_kill_cnt * 4.8 + boss_kill_cnt * 28.0
+            reward -= missed.float() * miss_pen
+            reward -= (hit_close_wall & (self.last_best_head_align < 0.15)).float() * wall_pen
 
-            # Random 9% Power-Up drop on kill (guaranteed drop on Boss kill!)
-            did_kill = (kill_cnt > 0.0)
-            self._maybe_spawn_powerup(did_kill, self.z_x[row_idx, best_z], self.z_z[row_idx, best_z])
+            self._maybe_spawn_powerup(kill_cnt > 0.0, self.z_x[row_idx, best_z], self.z_z[row_idx, best_z])
 
         # 7. Melee Knife (150 dmg, +130 kill pts!)
         do_knife = alive_env & wants_knife & (self.knife_cd <= 0.0)
@@ -1873,23 +2232,16 @@ class VectorizedZombiesEnv:
             self.total_points += m_pts
             self.kills += did_m_kill.float()
             self.melee_kills += did_m_kill.float()
-            reward += did_melee.float() * 0.30 + did_m_kill.float() * 3.2
-            # Small penalty for slashing empty air
-            reward -= (do_knife & (~did_melee)).float() * 0.12
+            reward += did_melee.float() * 0.25 + did_m_kill.float() * 3.0
 
-        # 8. Frag Grenade (clamped against walls via raycast!)
+        # 8. Frag Grenade (clamped against walls!)
         do_grenade = alive_env & wants_grenade & (self.grenade_cd <= 0.0) & (self.grenades >= 1.0)
         if do_grenade.any():
             self.grenades = torch.where(do_grenade, self.grenades - 1.0, self.grenades)
             self.grenade_cd = torch.where(do_grenade, torch.full_like(self.grenade_cd, 2.4), self.grenade_cd)
-            # Clip throw distance by forward wall distance so grenades bounce off walls instead of phasing through
             g_wall = self._raycast_3d_walls(
-                self.px[:, None],
-                torch.full((B, 1), 1.4, device=dev),
-                self.pz[:, None],
-                fwd_x[:, None],
-                torch.zeros((B, 1), device=dev),
-                fwd_z[:, None],
+                self.px[:, None], torch.full((B, 1), 1.4, device=dev), self.pz[:, None],
+                fwd_x[:, None], torch.zeros((B, 1), device=dev), fwd_z[:, None],
                 torch.full((B, 1), 5.5, device=dev),
             ).squeeze(1)
             g_dist = (g_wall - 0.6).clamp(min=0.5)
@@ -1897,11 +2249,7 @@ class VectorizedZombiesEnv:
             gz = self.pz + fwd_z * g_dist
             gd2 = (self.z_x - gx[:, None]) ** 2 + (self.z_z - gz[:, None]) ** 2
             in_blast = self.z_alive & (gd2 <= 5.2 * 5.2) & do_grenade[:, None]
-            blast_dmg = torch.where(
-                insta[:, None],
-                torch.full_like(gd2, 99999.0),
-                1150.0 * (1.0 - torch.sqrt(gd2.clamp(min=0.0)) / 5.5).clamp(min=0.25),
-            )
+            blast_dmg = torch.where(insta[:, None], torch.full_like(gd2, 99999.0), 1150.0 * (1.0 - torch.sqrt(gd2.clamp(min=0.0)) / 5.5).clamp(min=0.25))
             self.z_hp = torch.where(in_blast, self.z_hp - blast_dmg, self.z_hp)
             g_killed = in_blast & (self.z_hp <= 0.0)
             self.z_alive = self.z_alive & (~g_killed)
@@ -1910,17 +2258,49 @@ class VectorizedZombiesEnv:
             self.grenade_kills += g_cnt
             self.points += g_cnt * 60.0 * pts_mult
             self.total_points += g_cnt * 60.0 * pts_mult
-            # Self-damage if thrown right into a wall in front of face
-            self_g_hurt = do_grenade & (g_dist < 2.2)
+            self_g_hurt = do_grenade & (~has_phd) & (g_dist < 2.2)
             self.hp = torch.where(self_g_hurt, (self.hp - 30.0).clamp(min=1.0), self.hp)
-            reward += g_cnt * 3.0 - (do_grenade & (g_cnt <= 0.0)).float() * 0.45 - self_g_hurt.float() * 2.0
+            reward += g_cnt * 2.6
 
-        # 9. Interactables (strict same-zone, reach, and facing parity with Interactables.ts!)
+        # 9. Tactical Monkey Bomb Throw & Detonation (5.5s global zombie lure -> 7.0m 3500-dmg blast!)
+        do_monkey = alive_env & monkey_press & (self.monkey_bombs >= 1.0) & (self.monkey_timer <= 0.0)
+        if do_monkey.any():
+            self.monkey_bombs = torch.where(do_monkey, self.monkey_bombs - 1.0, self.monkey_bombs)
+            self.monkeys_used_cnt += do_monkey.float()
+            m_wall = self._raycast_3d_walls(
+                self.px[:, None], torch.full((B, 1), 1.4, device=dev), self.pz[:, None],
+                fwd_x[:, None], torch.zeros((B, 1), device=dev), fwd_z[:, None],
+                torch.full((B, 1), 6.5, device=dev),
+            ).squeeze(1)
+            m_dist = (m_wall - 0.6).clamp(min=0.5)
+            self.monkey_x = torch.where(do_monkey, self.px + fwd_x * m_dist, self.monkey_x)
+            self.monkey_z = torch.where(do_monkey, self.pz + fwd_z * m_dist, self.monkey_z)
+            self.monkey_timer = torch.where(do_monkey, torch.full_like(self.monkey_timer, MONKEY_FUSE_DURATION), self.monkey_timer)
+
+        was_monkey = self.monkey_timer > 0.0
+        self.monkey_timer = (self.monkey_timer - dt).clamp(min=0.0)
+        monkey_det = alive_env & was_monkey & (self.monkey_timer <= 0.0)
+        if monkey_det.any():
+            md2 = (self.z_x - self.monkey_x[:, None]) ** 2 + (self.z_z - self.monkey_z[:, None]) ** 2
+            in_mb = monkey_det[:, None] & self.z_alive & (md2 <= MONKEY_BLAST_RADIUS * MONKEY_BLAST_RADIUS)
+            m_dmg_b = torch.where(insta[:, None] & (self.z_is_boss == 0), torch.full_like(md2, 99999.0), torch.full_like(md2, MONKEY_BLAST_DAMAGE))
+            prev_al_m = self.z_alive.clone()
+            self.z_hp = torch.where(in_mb, self.z_hp - m_dmg_b, self.z_hp)
+            mk_killed = prev_al_m & in_mb & (self.z_hp <= 0.0)
+            self.z_alive = self.z_alive & (~mk_killed)
+            mk_cnt = mk_killed.float().sum(dim=1)
+            self.kills += mk_cnt
+            self.grenade_kills += mk_cnt
+            self.points += mk_cnt * 60.0 * pts_mult
+            self.total_points += mk_cnt * 60.0 * pts_mult
+            reward += mk_cnt * 2.6
+
+        # 10. Interactables (strict same-zone, reach & facing parity with Interactables.ts!)
         do_interact = alive_env & wants_interact & (self.interact_cd <= 0.0)
         if do_interact.any():
             reward += self._process_interactions(do_interact, fwd_x, fwd_z)
 
-        # 10. Power-Up Pickups & Despawn
+        # 11. Power-Up Pickups
         self.pu_timer = (self.pu_timer - dt).clamp(min=0.0)
         self.pu_active = self.pu_active & (self.pu_timer > 0.0)
         pu_d2 = (self.pu_x - self.px[:, None]) ** 2 + (self.pu_z - self.pz[:, None]) ** 2
@@ -1933,7 +2313,7 @@ class VectorizedZombiesEnv:
                 pt = self.pu_type[:, slot]
                 self.pu_active[:, slot] = self.pu_active[:, slot] & (~pk)
                 self.pu_collected_cnt += pk.float()
-                reward += pk.float() * 5.0
+                reward += pk.float() * 4.0
 
                 is_max = pk & (pt == 0)
                 is_insta = pk & (pt == 1)
@@ -1942,8 +2322,7 @@ class VectorizedZombiesEnv:
 
                 if is_max.any():
                     self.mag = torch.where(is_max, cur_mag_max, self.mag)
-                    max_r = self._w_res_max(self.w_idx, self.w_pap_tier)
-                    self.reserve = torch.where(is_max, max_r, self.reserve)
+                    self.reserve = torch.where(is_max, self._w_res_max(self.w_idx, self.w_pap_tier), self.reserve)
                     self.grenades = torch.where(is_max, torch.full_like(self.grenades, 4.0), self.grenades)
                 self.insta_kill_t = torch.where(is_insta, torch.full_like(self.insta_kill_t, 30.0), self.insta_kill_t)
                 self.double_pts_t = torch.where(is_dbl, torch.full_like(self.double_pts_t, 30.0), self.double_pts_t)
@@ -1954,90 +2333,21 @@ class VectorizedZombiesEnv:
                     self.points += torch.where(is_nuke, 400.0 * pts_mult, 0.0)
                     self.total_points += torch.where(is_nuke, 400.0 * pts_mult, 0.0)
 
-        # 11. Zombie Spawning, Nav-Graph Chasing, Wall-Sliding Collisions & Player Damage
+        # 12. Zombie Spawning, Monkey-Bomb Luring, Nav-Graph Chasing, Height-Aware Collisions & Player Damage
         reward += self._update_zombies(alive_env, dt)
 
-        # 12. Next Sensors + Stage-Aware Anti-Hack Behavioral Shaping
-        next_obs = self.get_sensors()
-
-        # Post-step kiting, orbital motion, anti-cornering & anti-spinning metrics
+        # 13. Telemetry + Stage 1 aim bootstrap + Single-Pass Auto-Reset & Next Sensors (zero double get_sensors!)
         z_dx2 = self.z_x - self.px[:, None]
         z_dz2 = self.z_z - self.pz[:, None]
         z_d2_post = torch.where(self.z_alive, z_dx2 * z_dx2 + z_dz2 * z_dz2, torch.full_like(z_dx2, 1e9))
         near_d_post = torch.sqrt(z_d2_post.min(dim=1).values.clamp(min=1e-8))
         under_threat = alive_env & (near_d_post < 8.5)
         spd_now = torch.sqrt(self.vx * self.vx + self.vz * self.vz + 1e-8)
-
-        # Tangential/orbital velocity around nearby zombie centroid (true circular kiting!)
-        in_mid = self.z_alive & (z_d2_post <= 100.0)
-        mid_cnt = in_mid.float().sum(dim=1).clamp(min=1.0)
-        cx = (self.z_x * in_mid.float()).sum(dim=1) / mid_cnt
-        cz = (self.z_z * in_mid.float()).sum(dim=1) / mid_cnt
-        cdx = cx - self.px
-        cdz = cz - self.pz
-        cd = torch.sqrt((cdx * cdx + cdz * cdz).clamp(min=1e-6))
-        # |cross(vel, dirToCentroid)| / speed = sin(orbit angle), high when strafing/looping around horde!
-        orbital = ((self.vx * cdz - self.vz * cdx).abs() / (spd_now * cd).clamp(min=1e-4)).clamp(0.0, 1.0)
-
-        open_space = self.last_lidar_open >= 4.0
-        good_kite = under_threat & (near_d_post >= 2.1) & (near_d_post <= 7.2) & (spd_now >= 2.3) & open_space
+        good_kite = under_threat & (near_d_post >= 2.0) & (near_d_post <= 7.5) & (spd_now >= 2.2)
         self.kite_threat_ticks += under_threat.float()
         self.kite_good_ticks += good_kite.float()
 
-        # Anti-corner-camping, anti-spinning & horizon pitch discipline (no ceiling/floor staring between waves!)
-        cornered = under_threat & (near_d_post < 6.0) & ((self.last_lidar_open <= 2.0) | (spd_now < 0.9))
-        wild_spin = alive_env & (turn_yaw_raw.abs() > 0.85) & (self.last_best_head_align < 0.1) & (near_d_post > 6.0)
-        no_target_view = alive_env & (self.last_z1_los < 0.5) & (self.last_best_head_align < 0.05) & (near_d_post > 5.0)
-        bad_idle_pitch = no_target_view & (self.pitch.abs() > 0.22)
-        reward -= cornered.float() * (0.10 if self.stage == 2 else 0.05)
-        reward -= wild_spin.float() * 0.015
-        reward -= torch.where(bad_idle_pitch, (self.pitch.abs() - 0.22) * 0.04, torch.zeros_like(reward))
-
-        # Loop coverage bonus (visiting fresh 3m cells while kiting prevents micro-oscillation)
-        cell_x = ((self.px + 30.0) / 3.0).long().clamp(0, 19)
-        cell_z = ((self.pz + 30.0) / 3.0).long().clamp(0, 19)
-        cur_cell = cell_x * 20 + cell_z
-        seen_recently = (self.recent_cells == cur_cell[:, None]).any(dim=1)
-        moved_new_cell = alive_env & (~seen_recently) & (spd_now > 1.8)
-        if moved_new_cell.any():
-            ptr = self.recent_cell_ptr
-            self.recent_cells[row_idx, ptr] = torch.where(moved_new_cell, cur_cell, self.recent_cells[row_idx, ptr])
-            self.recent_cell_ptr = torch.where(moved_new_cell, (ptr + 1) % 8, ptr)
-
-        if self.stage == 1:
-            # Stage 1: sharp LOS aim shaping + light survival + movement
-            reward += alive_f * 0.015
-            reward += (alive_env & (self.last_best_head_align > 0.3)).float() * self.last_best_head_align * 0.045
-            reward += good_kite.float() * 0.025
-        elif self.stage == 2:
-            # Stage 2: orbital horde kiting + circular loop coverage + clean LOS aim
-            reward += alive_f * 0.02
-            reward += good_kite.float() * (0.03 + 0.03 * orbital)
-            reward += (moved_new_cell & under_threat).float() * 0.06
-            reward += (alive_env & (self.last_best_head_align > 0.35)).float() * self.last_best_head_align * 0.03
-        elif self.stage == 3:
-            # Stage 3: Full bunker macro-progression with strict potential-based nav-graph shaping!
-            reward += alive_f * 0.02
-            reward += good_kite.float() * (0.02 + 0.025 * orbital)
-            reward += (moved_new_cell & under_threat).float() * 0.04
-            reward += (alive_env & (self.last_best_head_align > 0.40)).float() * self.last_best_head_align * 0.02
-
-            # Potential-based shaping toward affordable high-priority objectives (cannot be farmed!)
-            same_target = (
-                alive_env
-                & self._cur_obj_has
-                & self._cur_obj_aff
-                & (self._cur_obj_prio >= 0.72)
-                & (self._cur_obj_idx == self.prev_obj_idx)
-                & (near_d_post > 2.0)
-            )
-            delta_d = (self.prev_obj_dist - self._cur_obj_dist).clamp(-0.4, 0.4)
-            reward += torch.where(same_target, delta_d * 0.35, torch.zeros_like(reward))
-
-        self.prev_obj_idx = torch.where(self._cur_obj_has, self._cur_obj_idx, torch.full_like(self.prev_obj_idx, -1))
-        self.prev_obj_dist = torch.where(self._cur_obj_has, self._cur_obj_dist, torch.full_like(self.prev_obj_dist, 32.0))
-
-        # Episode horizon truncation flag (only during training stages 1..3)
+        # Episode horizon truncation
         if self.stage > 0 and self.max_episode_steps > 0:
             self.done = self.done | (self.ep_steps >= self.max_episode_steps)
 
@@ -2046,7 +2356,14 @@ class VectorizedZombiesEnv:
             done_out = self.done.clone()
             if done_out.any():
                 self.reset_mask(done_out)
-                next_obs = self.get_sensors()
+
+        next_obs = self.get_sensors()
+
+        # Pure survival tick signal (+0.015/step = +0.30/s) + Stage-1-only initial aim bootstrap (zero kiting/hit-fear shaping!)
+        still_alive = alive_env & (~done_out)
+        reward += still_alive.float() * 0.015
+        if self.stage == 1:
+            reward += (still_alive & (self.mag > 0.0) & (self.last_best_head_align > 0.25)).float() * self.last_best_head_align * 0.045
 
         return next_obs, reward, done_out
 
@@ -2055,11 +2372,10 @@ class VectorizedZombiesEnv:
         if not drop_roll.any():
             return
         free_slot = (~self.pu_active).float().argmax(dim=1)
-        has_free = (~self.pu_active).any(dim=1)
-        do_drop = drop_roll & has_free
+        do_drop = drop_roll & (~self.pu_active).any(dim=1)
         if not do_drop.any():
             return
-        rows = torch.arange(self.B, device=self.device)
+        rows = self.row_idx
         ptype = torch.randint(0, 4, (self.B,), device=self.device)
         self.pu_active[rows, free_slot] = torch.where(do_drop, torch.ones(self.B, dtype=torch.bool, device=self.device), self.pu_active[rows, free_slot])
         self.pu_x[rows, free_slot] = torch.where(do_drop, x, self.pu_x[rows, free_slot])
@@ -2071,29 +2387,26 @@ class VectorizedZombiesEnv:
         B = self.B
         dev = self.device
         reward = torch.zeros(B, dtype=torch.float32, device=dev)
-        avail, dyn_cost, dyn_prio = self._compute_obj_availability()
+        prompt_valid, _, dyn_cost, _, _, dyn_pbonus = self._compute_interactable_tables()
 
         odx = self.obj_x[None, :] - self.px[:, None]
         odz = self.obj_z[None, :] - self.pz[:, None]
-        od2 = odx * odx + odz * odz
-        od = torch.sqrt(od2.clamp(min=1e-8))
+        od = torch.sqrt((odx * odx + odz * odz).clamp(min=1e-8))
 
-        # Exact Interactables.ts parity: same zone for non-doors, reach 3.15 doors / 2.85 others, facing dot >= 0.1 if dist > 1.35!
         p_zone = self._get_zone_idx(self.px, self.pz)
-        is_door_col = self.obj_kind[None, :] == 0
-        zone_match = is_door_col | (self.obj_zone[None, :] == p_zone[:, None])
-        max_reach = torch.where(is_door_col, torch.full_like(od, 3.15), torch.full_like(od, 2.85))
+        zone_match = self.obj_is_door[None, :] | (self.obj_zone[None, :] == p_zone[:, None])
         dot_fwd = (odx * fwd_x[:, None] + odz * fwd_z[:, None]) / od.clamp(min=1e-4)
         facing_ok = (od <= 1.35) | (dot_fwd >= 0.1)
 
-        in_reach = avail & zone_match & (od <= max_reach) & facing_ok & (self.points[:, None] >= dyn_cost) & do_interact[:, None]
+        in_reach = prompt_valid & zone_match & (od <= self.obj_reach[None, :]) & facing_ok & (self.points[:, None] >= dyn_cost) & do_interact[:, None]
         if not in_reach.any():
             return reward
 
-        score = torch.where(in_reach, dyn_prio / (1.0 + od2), torch.zeros_like(od2))
-        best_s, best_o = score.max(dim=1)
-        act = best_s > 0.0
-        rows = torch.arange(B, device=dev)
+        # Exact Interactables.ts selection: lowest (horizDist - dot*1.45 - prioBonus)!
+        p_score = torch.where(in_reach, od - dot_fwd * 1.45 - dyn_pbonus, torch.full_like(od, 1e9))
+        best_s, best_o = p_score.min(dim=1)
+        act = best_s < 1e8
+        rows = self.row_idx
         cost = dyn_cost[rows, best_o]
         kind = self.obj_kind[best_o]
         sub = self.obj_sub[best_o]
@@ -2110,40 +2423,29 @@ class VectorizedZombiesEnv:
                     self.doors_open[:, di] = self.doors_open[:, di] | dm
             self.zones_unlocked = self._compute_unlocked_zones(self.doors_open)
             self.doors_opened_cnt += is_door.float()
-            # Extra bonus for first 2 doors that unlock Generator Hall
-            early_door = is_door & (self.doors_opened_cnt <= 2.0)
-            reward += is_door.float() * 14.0 + early_door.float() * 8.0
+            reward += is_door.float() * 14.0
 
         # Kind 1: Power Switch
         is_pow = act & (kind == 1)
         if is_pow.any():
             self.power_on = self.power_on | is_pow
-            reward += is_pow.float() * 42.0
+            reward += is_pow.float() * 40.0
 
         # Kind 2: Perk-a-Cola (all 8 v2.0 perks!)
         is_perk = act & (kind == 2)
         if is_perk.any():
             self.perks_mask = torch.where(is_perk, self.perks_mask | sub, self.perks_mask)
             got_jug = is_perk & (sub == PERK_BIT["juggernog"])
-            got_spd = is_perk & (sub == PERK_BIT["speed_cola"])
-            got_dt2 = is_perk & (sub == PERK_BIT["double_tap"])
             got_stam = is_perk & (sub == PERK_BIT["stamin_up"])
-            got_dsh = is_perk & (sub == PERK_BIT["deadshot"])
-            got_mule = is_perk & (sub == PERK_BIT["mule_kick"])
             got_phd = is_perk & (sub == PERK_BIT["phd_slider"])
             self.max_hp = torch.where(got_jug, torch.full_like(self.max_hp, 250.0), self.max_hp)
             self.hp = torch.where(got_jug, self.max_hp, self.hp)
             self.max_stamina = torch.where(got_stam, torch.full_like(self.max_stamina, 200.0), self.max_stamina)
             self.stamina = torch.where(got_stam, self.max_stamina, self.stamina)
             self.perks_bought_cnt += is_perk.float()
-            reward += (
-                is_perk.float() * 16.0
-                + got_jug.float() * 34.0
-                + (got_spd | got_dt2 | got_stam | got_dsh).float() * 12.0
-                + (got_mule | got_phd).float() * 8.0
-            )
+            reward += is_perk.float() * 18.0 + got_jug.float() * 24.0 + got_phd.float() * 10.0
 
-        # Kind 3: Pack-a-Punch 3-Tier I -> II -> III (authentic 2-step deposit -> 3.2s -> claim!)
+        # Kind 3: Pack-a-Punch 3-Tier I -> II -> III
         is_pap = act & (kind == 3)
         if is_pap.any():
             claiming = is_pap & (self.pap_state == 2)
@@ -2153,7 +2455,7 @@ class VectorizedZombiesEnv:
                 self.pap_timer = torch.where(depositing, torch.full_like(self.pap_timer, 3.2), self.pap_timer)
                 self.pap_stored_w = torch.where(depositing, self.w_idx, self.pap_stored_w)
                 self.pap_stored_tier = torch.where(depositing, (self.w_pap_tier + 1).clamp(max=3), self.pap_stored_tier)
-                reward += (depositing & (self.pap_cnt < 4.0)).float() * 5.0
+                reward += (depositing & (self.pap_cnt < 5.0)).float() * 6.0
             if claiming.any():
                 pw = self.pap_stored_w
                 pt = self.pap_stored_tier
@@ -2164,14 +2466,12 @@ class VectorizedZombiesEnv:
                 self.reload_t = torch.where(claiming, torch.zeros_like(self.reload_t), self.reload_t)
                 self.pap_state = torch.where(claiming, torch.zeros_like(self.pap_state), self.pap_state)
                 self.pap_cnt += claiming.float()
-                self.best_weapon_tier = torch.maximum(
-                    self.best_weapon_tier,
-                    torch.where(claiming, (self.w_quality[pw] + 0.25).clamp(max=1.0), self.best_weapon_tier),
-                )
-                tier_bonus = torch.where(pt >= 3, 70.0, torch.where(pt == 2, 55.0, 44.0))
-                reward += torch.where(claiming & (self.pap_cnt <= 4.0), tier_bonus, torch.zeros_like(reward))
+                new_pwr = self._w_power(pw, pt)
+                self.best_weapon_power = torch.maximum(self.best_weapon_power, torch.where(claiming, new_pwr, self.best_weapon_power))
+                tier_bonus = torch.where(pt >= 3, 85.0, torch.where(pt == 2, 62.0, 45.0))
+                reward += torch.where(claiming & (self.pap_cnt <= 5.0), tier_bonus, torch.zeros_like(reward))
 
-        # Kind 4: Wall-Buy (STRICT protected weapon economy: never overwrite PaP / top-tier guns with cheap wall-buys!)
+        # Kind 4: Wall-Buy (clean economy: upgrade or refill rewarded, self-downgrading penalized!)
         is_wb = act & (kind == 4)
         if is_wb.any():
             safe_sub_w = sub.clamp(0, len(self.weapon_ids) - 1)
@@ -2179,15 +2479,15 @@ class VectorizedZombiesEnv:
             already_2 = is_wb & (self.w2_idx == safe_sub_w)
             new_gun = is_wb & (~already_1) & (~already_2)
             max_r1 = self._w_res_max(self.w_idx, self.w_pap_tier)
-            low_res_before = self.reserve < (max_r1 * 0.35)
+            low_res_before = self.reserve < (max_r1 * 0.40)
             self.reserve = torch.where(already_1, max_r1, self.reserve)
 
-            cur_w_qual = self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.30
-            new_tier = self.w_quality[safe_sub_w]
-            is_upgrade = new_gun & (new_tier > self.best_weapon_tier + 0.05)
-            lost_elite = new_gun & (self.w2_idx >= 0) & ((self.w_pap_tier > 0) | (cur_w_qual >= 0.68)) & (new_tier < cur_w_qual - 0.05)
-
+            cur_pwr = self._w_power(self.w_idx, self.w_pap_tier)
+            new_pwr = self._w_power(safe_sub_w, torch.zeros_like(safe_sub_w))
             fill_s2 = new_gun & (self.w2_idx < 0)
+            is_upgrade = new_gun & (new_pwr > self.best_weapon_power + 0.04)
+            is_downgrade = new_gun & (~fill_s2) & (new_pwr < cur_pwr - 0.03)
+
             self.w2_idx = torch.where(fill_s2, self.w_idx, self.w2_idx)
             self.w2_pap_tier = torch.where(fill_s2, self.w_pap_tier, self.w2_pap_tier)
             self.w2_mag = torch.where(fill_s2, self.mag, self.w2_mag)
@@ -2199,15 +2499,11 @@ class VectorizedZombiesEnv:
             self.reserve = torch.where(new_gun, self.w_res[safe_sub_w], self.reserve)
             self.reload_t = torch.where(new_gun, torch.zeros_like(self.reload_t), self.reload_t)
             self.weapons_bought_cnt += new_gun.float()
-            self.best_weapon_tier = torch.maximum(self.best_weapon_tier, torch.where(new_gun, new_tier, self.best_weapon_tier))
-            reward += (
-                is_upgrade.float() * 14.0
-                + (already_1 & low_res_before).float() * 5.0
-                - (new_gun & (~is_upgrade)).float() * 7.5
-                - lost_elite.float() * 12.0
-            )
+            self.downgrades_cnt += is_downgrade.float()
+            self.best_weapon_power = torch.maximum(self.best_weapon_power, torch.where(new_gun, new_pwr, self.best_weapon_power))
+            reward += is_upgrade.float() * 12.0 + (already_1 & low_res_before).float() * 4.0 - is_downgrade.float() * 14.0
 
-        # Kind 5: Mystery Box (anti-farm + protect PaP / Wonder Weapons!)
+        # Kind 5: Mystery Box (strictly zero respin spam when holding top-tier/PaP gun!)
         is_box = act & (kind == 5)
         if is_box.any():
             claiming = is_box & (self.box_state == 2)
@@ -2217,14 +2513,16 @@ class VectorizedZombiesEnv:
                 self.box_state = torch.where(rolling, torch.ones_like(self.box_state), self.box_state)
                 self.box_timer = torch.where(rolling, torch.full_like(self.box_timer, 3.2), self.box_timer)
                 self.box_rolled_w = torch.where(rolling, pick, self.box_rolled_w)
-                reward -= (rolling & (self.best_weapon_tier >= 0.72)).float() * 3.5
+                wasted_spin = rolling & (self.w2_idx >= 0) & (self._w_power(self.w_idx, self.w_pap_tier) >= 0.56)
+                reward -= wasted_spin.float() * 6.0
             if claiming.any():
                 pick = self.box_rolled_w
-                cur_w_qual = self.w_quality[self.w_idx] + (self.w_pap_tier > 0).float() * 0.30
-                new_tier = self.w_quality[pick]
-                is_upgrade = claiming & (new_tier > self.best_weapon_tier + 0.05)
-                lost_elite = claiming & (self.w2_idx >= 0) & ((self.w_pap_tier > 0) | (cur_w_qual >= 0.85)) & (new_tier < cur_w_qual - 0.05)
+                cur_pwr = self._w_power(self.w_idx, self.w_pap_tier)
+                new_pwr = self._w_power(pick, torch.zeros_like(pick))
                 fill_s2 = claiming & (self.w2_idx < 0)
+                is_upgrade = claiming & (new_pwr > self.best_weapon_power + 0.04)
+                is_downgrade = claiming & (~fill_s2) & (new_pwr < cur_pwr - 0.03)
+
                 self.w2_idx = torch.where(fill_s2, self.w_idx, self.w2_idx)
                 self.w2_pap_tier = torch.where(fill_s2, self.w_pap_tier, self.w2_pap_tier)
                 self.w2_mag = torch.where(fill_s2, self.mag, self.w2_mag)
@@ -2237,33 +2535,36 @@ class VectorizedZombiesEnv:
                 self.reload_t = torch.where(claiming, torch.zeros_like(self.reload_t), self.reload_t)
                 self.box_state = torch.where(claiming, torch.zeros_like(self.box_state), self.box_state)
                 self.weapons_bought_cnt += claiming.float()
-                self.best_weapon_tier = torch.maximum(self.best_weapon_tier, torch.where(claiming, new_tier, self.best_weapon_tier))
-                reward += is_upgrade.float() * 16.0 - (claiming & (~is_upgrade) & (self.best_weapon_tier >= 0.65)).float() * 5.0 - lost_elite.float() * 12.0
+                self.downgrades_cnt += is_downgrade.float()
+                self.best_weapon_power = torch.maximum(self.best_weapon_power, torch.where(claiming, new_pwr, self.best_weapon_power))
+                reward += is_upgrade.float() * 14.0 - is_downgrade.float() * 14.0
 
-        # Kind 6: Armor & Tactical Bench (1000 pts -> refill 150 Ballistic Armor absorbing 60% damage!)
-        is_armor = act & (kind == 6)
-        if is_armor.any():
-            low_armor = is_armor & (self.armor < MAX_PLAYER_ARMOR * 0.5)
-            self.armor = torch.where(is_armor, torch.full_like(self.armor, MAX_PLAYER_ARMOR), self.armor)
-            self.armor_bought_cnt += is_armor.float()
-            reward += low_armor.float() * 20.0
+        # Kind 6: Armor & Tactical Bench (1:1 Interactables.ts: Armor Plates first -> Monkey Bombs second!)
+        is_armor_bench = act & (kind == 6)
+        if is_armor_bench.any():
+            buy_armor = is_armor_bench & (self.armor < MAX_PLAYER_ARMOR)
+            buy_monkey = is_armor_bench & (~buy_armor) & (self.monkey_bombs < MAX_MONKEY_BOMBS)
+            low_armor_before = self.armor < MAX_PLAYER_ARMOR * 0.60
+            self.armor = torch.where(buy_armor, torch.full_like(self.armor, MAX_PLAYER_ARMOR), self.armor)
+            self.armor_bought_cnt += buy_armor.float()
+            self.monkey_bombs = torch.where(buy_monkey, torch.full_like(self.monkey_bombs, MAX_MONKEY_BOMBS), self.monkey_bombs)
+            reward += (buy_armor & low_armor_before).float() * 16.0 + buy_monkey.float() * 10.0
 
-        # Kind 7: Ammo Cache Crate (refills full reserve for ANY active gun including Wonder / PaP Tier III!)
+        # Kind 7: Ammo Cache Crate
         is_ammo = act & (kind == 7)
         if is_ammo.any():
             max_r1 = self._w_res_max(self.w_idx, self.w_pap_tier)
-            low_r = is_ammo & (self.reserve < max_r1 * 0.35)
+            low_r = is_ammo & (self.reserve < max_r1 * 0.40)
             self.reserve = torch.where(is_ammo, max_r1, self.reserve)
-            reward += low_r.float() * 9.0
+            reward += low_r.float() * 8.0
 
         return reward
 
     def _spawn_one_zombie_batch(self, can_spawn: torch.Tensor) -> None:
-        """Spawns 1 zombie/hellhound/brute into an unlocked zone for each env in `can_spawn`."""
         B = self.B
         dev = self.device
         free_z = (~self.z_alive).float().argmax(dim=1)
-        rows = torch.arange(B, device=dev)
+        rows = self.row_idx
 
         r_f = self.round_num.float()
         is_dog = (self.round_num >= 5) & ((self.round_num % 5) == 0)
@@ -2273,19 +2574,15 @@ class VectorizedZombiesEnv:
         boss_code = torch.where(is_panzer, torch.ones_like(self.round_num), torch.where(is_tesla, torch.full_like(self.round_num, 2), torch.zeros_like(self.round_num)))
         is_brute = (~is_dog) & (~is_boss) & (self.brutes_to_spawn > 0) & ((self.z_to_spawn <= self.brutes_to_spawn) | (torch.rand(B, device=dev) < 0.25))
 
-        # Barrier spawn (weighted toward closer unlocked barriers)
         bar_ok = self.zones_unlocked[:, self.bar_zone].float()
         bar_d = torch.sqrt(((self.bar_spawn_x[None, :] - self.px[:, None]) ** 2 + (self.bar_spawn_z[None, :] - self.pz[:, None]) ** 2).clamp(min=1.0))
-        bar_w = bar_ok / (4.0 + bar_d * 0.8)
-        b_idx = (torch.rand((B, self.num_barriers), device=dev) * bar_w).argmax(dim=1)
+        b_idx = (torch.rand((B, self.num_barriers), device=dev) * (bar_ok / (4.0 + bar_d * 0.8))).argmax(dim=1)
         sx_std = self.bar_spawn_x[b_idx]
         sz_std = self.bar_spawn_z[b_idx]
 
-        # Hellhound & Boss open-arena spawn (at least 6m away inside unlocked zones)
         hh_ok = self.zones_unlocked[:, self.hh_spawn_zone].float()
         hh_d = torch.sqrt(((self.hh_spawn_x[None, :] - self.px[:, None]) ** 2 + (self.hh_spawn_z[None, :] - self.pz[:, None]) ** 2).clamp(min=0.5))
-        hh_w = hh_ok * torch.where(hh_d >= 6.0, torch.ones_like(hh_d), torch.full_like(hh_d, 0.05))
-        h_idx = (torch.rand((B, self.num_hh_spawns), device=dev) * hh_w).argmax(dim=1)
+        h_idx = (torch.rand((B, self.num_hh_spawns), device=dev) * hh_ok * torch.where(hh_d >= 6.0, 1.0, 0.05)).argmax(dim=1)
         sx_hh = self.hh_spawn_x[h_idx]
         sz_hh = self.hh_spawn_z[h_idx]
 
@@ -2294,99 +2591,45 @@ class VectorizedZombiesEnv:
 
         mid_hp = 950.0 * torch.pow(torch.full_like(r_f, 1.085), (r_f - 9.0).clamp(min=0.0, max=16.0))
         late_hp = (3505.0 + (r_f - 25.0).clamp(min=0.0) * 199.5).clamp(max=5500.0)
-        base_hp = torch.where(
-            self.round_num <= 9,
-            150.0 + (r_f - 1.0) * 100.0,
-            torch.where(self.round_num <= 25, mid_hp, late_hp),
-        )
-        # Authentic Panzer Soldat (hp + 25% armor) & Tesla Abomination (hp + 20% armor)
-        panzer_hp = (2800.0 + r_f * 480.0).clamp(max=18000.0) * 1.25
-        tesla_hp = (3400.0 + r_f * 540.0).clamp(max=22000.0) * 1.20
-        z_hp_new = torch.where(
-            is_panzer, panzer_hp,
-            torch.where(
-                is_tesla, tesla_hp,
-                torch.where(is_dog, (base_hp * 0.48).clamp(min=120.0), torch.where(is_brute, base_hp * 2.1, base_hp)),
-            ),
-        )
+        base_hp = torch.where(self.round_num <= 9, 150.0 + (r_f - 1.0) * 100.0, torch.where(self.round_num <= 25, mid_hp, late_hp))
+        panzer_hp = (base_hp * 6.5).clamp(min=2400.0)
+        tesla_hp = (base_hp * 8.0).clamp(min=3600.0)
+        z_hp = torch.where(is_panzer, panzer_hp, torch.where(is_tesla, tesla_hp, torch.where(is_dog, (base_hp * 0.42).clamp(min=110.0), torch.where(is_brute, (base_hp * 3.2).clamp(min=950.0), base_hp))))
 
-        # Authentic ZombieManager.ts v2.0 archetype speed distribution
-        roll = torch.rand(B, device=dev)
-        walker_spd = 1.65 + torch.rand(B, device=dev) * 0.40
-        runner_spd = 2.75 + torch.rand(B, device=dev) * 0.45
-        sprinter_spd = 3.65 + torch.rand(B, device=dev) * 0.48
-        std_spd = torch.where(
-            self.round_num <= 1, walker_spd,
-            torch.where(
-                self.round_num == 2, torch.where(roll < 0.25, runner_spd, walker_spd),
-                torch.where(
-                    self.round_num == 3, torch.where(roll < 0.08, sprinter_spd, torch.where(roll < 0.58, runner_spd, walker_spd)),
-                    torch.where(
-                        self.round_num == 4, torch.where(roll < 0.22, sprinter_spd, torch.where(roll < 0.78, runner_spd, walker_spd)),
-                        torch.where(roll < 0.60, sprinter_spd, torch.where(roll < 0.93, runner_spd, walker_spd)),
-                    ),
-                ),
-            ),
-        )
-        hh_spd = 5.3 + (r_f * 0.04).clamp(max=1.0) + torch.rand(B, device=dev) * 0.40
-        brute_spd = 2.05 + ((r_f - 8.0).clamp(min=0.0) * 0.04).clamp(max=0.55)
-        z_spd_new = torch.where(
-            is_panzer, torch.full_like(r_f, 2.45),
-            torch.where(
-                is_tesla, torch.full_like(r_f, 2.65),
-                torch.where(is_dog, hh_spd, torch.where(is_brute, brute_spd, std_spd)),
-            ),
-        )
+        sprinter_p = ((r_f - 2.0) * 0.14).clamp(0.0, 0.85)
+        is_sprinter = torch.rand(B, device=dev) < sprinter_p
+        norm_spd = torch.where(is_sprinter, (3.2 + r_f * 0.12).clamp(max=4.6), (1.75 + r_f * 0.10).clamp(max=3.4))
+        z_spd = torch.where(is_panzer, 2.75, torch.where(is_tesla, 3.15, torch.where(is_dog, (4.7 + r_f * 0.08).clamp(max=5.7), torch.where(is_brute, (2.2 + r_f * 0.04).clamp(max=2.9), norm_spd))))
 
-        z_head_new = torch.where(
-            is_panzer, torch.full_like(r_f, 2.15),
-            torch.where(
-                is_tesla, torch.full_like(r_f, 2.32),
-                torch.where(is_dog, torch.full_like(r_f, 0.72), torch.where(is_brute, torch.full_like(r_f, 2.08), torch.full_like(r_f, 1.64))),
-            ),
-        )
-        z_rad_new = torch.where(
-            is_panzer, torch.full_like(r_f, 0.72),
-            torch.where(
-                is_tesla, torch.full_like(r_f, 0.78),
-                torch.where(is_dog, torch.full_like(r_f, 0.44), torch.where(is_brute, torch.full_like(r_f, 0.56), torch.full_like(r_f, 0.36))),
-            ),
-        )
-        z_dmg_new = torch.where(
-            is_panzer, torch.full_like(r_f, 55.0),
-            torch.where(
-                is_tesla, torch.full_like(r_f, 60.0),
-                torch.where(is_brute, torch.full_like(r_f, 65.0), torch.full_like(r_f, 45.0)),
-            ),
-        )
-        z_rng_new = torch.where(
-            is_panzer, torch.full_like(r_f, 2.10),
-            torch.where(
-                is_tesla, torch.full_like(r_f, 2.25),
-                torch.where(is_dog, torch.full_like(r_f, 1.65), torch.where(is_brute, torch.full_like(r_f, 1.78), torch.full_like(r_f, 1.48))),
-            ),
-        )
+        z_head = torch.where(is_panzer, 2.15, torch.where(is_tesla, 2.32, torch.where(is_dog, 0.72, torch.where(is_brute, 2.08, 1.64))))
+        z_hgt = torch.where(is_panzer | is_tesla, 2.40, torch.where(is_dog, 0.90, torch.where(is_brute, 2.20, 1.78)))
+        z_rad = torch.where(is_panzer, 0.65, torch.where(is_tesla, 0.72, torch.where(is_dog, 0.34, torch.where(is_brute, 0.56, 0.36))))
+        z_dmg = torch.where(is_panzer, 70.0, torch.where(is_tesla, 85.0, torch.where(is_dog, 38.0, torch.where(is_brute, 75.0, 45.0))))
+        z_rng = torch.where(is_panzer, 2.45, torch.where(is_tesla, 2.65, torch.where(is_dog, 1.48, torch.where(is_brute, 1.90, 1.52))))
 
         self.z_alive[rows, free_z] = torch.where(can_spawn, torch.ones(B, dtype=torch.bool, device=dev), self.z_alive[rows, free_z])
         self.z_x[rows, free_z] = torch.where(can_spawn, sx, self.z_x[rows, free_z])
         self.z_z[rows, free_z] = torch.where(can_spawn, sz, self.z_z[rows, free_z])
         self.z_vx[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_vx[rows, free_z])
         self.z_vz[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_vz[rows, free_z])
-        self.z_hp[rows, free_z] = torch.where(can_spawn, z_hp_new, self.z_hp[rows, free_z])
-        self.z_max_hp[rows, free_z] = torch.where(can_spawn, z_hp_new, self.z_max_hp[rows, free_z])
-        self.z_speed[rows, free_z] = torch.where(can_spawn, z_spd_new, self.z_speed[rows, free_z])
-        self.z_head_y[rows, free_z] = torch.where(can_spawn, z_head_new, self.z_head_y[rows, free_z])
-        self.z_radius[rows, free_z] = torch.where(can_spawn, z_rad_new, self.z_radius[rows, free_z])
-        self.z_atk_dmg[rows, free_z] = torch.where(can_spawn, z_dmg_new, self.z_atk_dmg[rows, free_z])
-        self.z_atk_rng[rows, free_z] = torch.where(can_spawn, z_rng_new, self.z_atk_rng[rows, free_z])
+        self.z_kb_x[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_kb_x[rows, free_z])
+        self.z_kb_z[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_kb_z[rows, free_z])
+        self.z_hp[rows, free_z] = torch.where(can_spawn, z_hp, self.z_hp[rows, free_z])
+        self.z_max_hp[rows, free_z] = torch.where(can_spawn, z_hp, self.z_max_hp[rows, free_z])
+        self.z_speed[rows, free_z] = torch.where(can_spawn, z_spd, self.z_speed[rows, free_z])
+        self.z_head_y[rows, free_z] = torch.where(can_spawn, z_head, self.z_head_y[rows, free_z])
+        self.z_height[rows, free_z] = torch.where(can_spawn, z_hgt, self.z_height[rows, free_z])
+        self.z_radius[rows, free_z] = torch.where(can_spawn, z_rad, self.z_radius[rows, free_z])
+        self.z_atk_dmg[rows, free_z] = torch.where(can_spawn, z_dmg, self.z_atk_dmg[rows, free_z])
+        self.z_atk_rng[rows, free_z] = torch.where(can_spawn, z_rng, self.z_atk_rng[rows, free_z])
+        self.z_atk_cd[rows, free_z] = torch.where(can_spawn, torch.full((B,), 0.4, device=dev), self.z_atk_cd[rows, free_z])
         self.z_is_hound[rows, free_z] = torch.where(can_spawn, is_dog, self.z_is_hound[rows, free_z])
         self.z_is_brute[rows, free_z] = torch.where(can_spawn, is_brute, self.z_is_brute[rows, free_z])
         self.z_is_boss[rows, free_z] = torch.where(can_spawn, boss_code, self.z_is_boss[rows, free_z])
-        self.z_atk_cd[rows, free_z] = torch.where(can_spawn, torch.zeros(B, device=dev), self.z_atk_cd[rows, free_z])
 
-        # Boss spawns alongside the wave without consuming a normal zombie slot
-        self.z_to_spawn = torch.where(can_spawn & (~is_boss), self.z_to_spawn - 1, self.z_to_spawn)
-        self.boss_to_spawn = torch.where(can_spawn & is_boss, torch.zeros_like(self.boss_to_spawn), self.boss_to_spawn)
+        spawned_boss = can_spawn & is_boss
+        self.boss_to_spawn = torch.where(spawned_boss, torch.zeros_like(self.boss_to_spawn), self.boss_to_spawn)
+        self.z_to_spawn = torch.where(can_spawn & (~is_boss), (self.z_to_spawn - 1).clamp(min=0), self.z_to_spawn)
         self.brutes_to_spawn = torch.where(can_spawn & is_brute, (self.brutes_to_spawn - 1).clamp(min=0), self.brutes_to_spawn)
 
     def _update_zombies(self, alive_env: torch.Tensor, dt: float) -> torch.Tensor:
@@ -2394,7 +2637,6 @@ class VectorizedZombiesEnv:
         dev = self.device
         reward = torch.zeros(B, dtype=torch.float32, device=dev)
 
-        # Round transitions
         alive_cnt = self.z_alive.sum(dim=1)
         round_clear = alive_env & (self.z_to_spawn <= 0) & (self.boss_to_spawn <= 0) & (alive_cnt == 0)
         starting_between = round_clear & (self.between_round_t <= 0.0)
@@ -2429,9 +2671,9 @@ class VectorizedZombiesEnv:
             )
             self.brutes_to_spawn = torch.where(next_round, new_brutes, self.brutes_to_spawn)
             self.grenades = torch.where(next_round, (self.grenades + 2.0).clamp(max=4.0), self.grenades)
-            reward += next_round.float() * (22.0 + r_f * 6.0)
+            # Dominant long-horizon round survival reward!
+            reward += next_round.float() * (25.0 + r_f * 8.0)
 
-        # Spawn new zombies & scheduled round boss (MAX_ACTIVE_HELLHOUNDS = 6!)
         self.spawn_cd = (self.spawn_cd - dt).clamp(min=0.0)
         cap = torch.where((self.round_num >= 5) & ((self.round_num % 5) == 0), torch.full((B,), MAX_ACTIVE_HELLHOUNDS, device=dev), torch.full((B,), MAX_ZOMBIES, device=dev))
         can_spawn = alive_env & ((self.z_to_spawn > 0) | (self.boss_to_spawn > 0)) & (alive_cnt < cap) & (self.spawn_cd <= 0.0)
@@ -2440,23 +2682,26 @@ class VectorizedZombiesEnv:
             spawn_interval = (1.5 - self.round_num.float() * 0.08).clamp(min=0.45)
             self.spawn_cd = torch.where(can_spawn, spawn_interval, self.spawn_cd)
 
-        # Nav-Graph Zombie Steering + Boid Separation + AABB Wall Sliding (NO wall clipping!)
-        p_zone = self._get_zone_idx(self.px, self.pz)  # [B]
-        z_zone = self._get_zone_idx(self.z_x, self.z_z)  # [B, Z]
-        p_node = self._nearest_nav_node_in_zone(self.px, self.pz, p_zone)  # [B]
-        z_node = self._nearest_nav_node_in_zone(self.z_x, self.z_z, z_zone)  # [B, Z]
+        # Target selection: active Monkey Bomb lures ALL zombies away from player!
+        lured = self.monkey_timer > 0.0
+        chase_x = torch.where(lured, self.monkey_x, self.px)
+        chase_z = torch.where(lured, self.monkey_z, self.pz)
+
+        c_zone = self._get_zone_idx(chase_x, chase_z)
+        z_zone = self._get_zone_idx(self.z_x, self.z_z)
+        c_node = self._nearest_nav_node_in_zone(chase_x, chase_z, c_zone)
+        z_node = self._nearest_nav_node_in_zone(self.z_x, self.z_z, z_zone)
         dmask = self._door_mask_int()[:, None].expand(B, MAX_ZOMBIES)
 
-        hop = self.nav_next_hop[dmask, z_node, p_node[:, None]].clamp(min=0)
-        same_zone = z_zone == p_zone[:, None]
-        dx_p = self.px[:, None] - self.z_x
-        dz_p = self.pz[:, None] - self.z_z
-        dist_p = torch.sqrt((dx_p * dx_p + dz_p * dz_p).clamp(min=1e-8))
+        hop = self.nav_next_hop[dmask, z_node, c_node[:, None]].clamp(min=0)
+        same_zone_c = z_zone == c_zone[:, None]
+        dx_c = chase_x[:, None] - self.z_x
+        dz_c = chase_z[:, None] - self.z_z
+        dist_c = torch.sqrt((dx_c * dx_c + dz_c * dz_c).clamp(min=1e-8))
 
-        # Direct chase when in same zone and close (or same nav node); else follow nav-graph hop around pillars/doorways!
-        direct_chase = same_zone & ((dist_p <= 6.5) | (z_node == p_node[:, None]))
-        tgt_x = torch.where(direct_chase, self.px[:, None], self.nav_x[hop])
-        tgt_z = torch.where(direct_chase, self.pz[:, None], self.nav_z[hop])
+        direct_chase = same_zone_c & ((dist_c <= 6.5) | (z_node == c_node[:, None]))
+        tgt_x = torch.where(direct_chase, chase_x[:, None], self.nav_x[hop])
+        tgt_z = torch.where(direct_chase, chase_z[:, None], self.nav_z[hop])
 
         dx_t = tgt_x - self.z_x
         dz_t = tgt_z - self.z_z
@@ -2464,7 +2709,6 @@ class VectorizedZombiesEnv:
         dir_x = dx_t / dist_t
         dir_z = dz_t / dist_t
 
-        # Pairwise boid separation [B, Z, Z]
         sep_dx = self.z_x[:, :, None] - self.z_x[:, None, :]
         sep_dz = self.z_z[:, :, None] - self.z_z[:, None, :]
         sep_d2 = sep_dx * sep_dx + sep_dz * sep_dz
@@ -2473,9 +2717,14 @@ class VectorizedZombiesEnv:
         push_x = (sep_dx * inv_sep).sum(dim=2).clamp(-1.4, 1.4)
         push_z = (sep_dz * inv_sep).sum(dim=2).clamp(-1.4, 1.4)
 
-        move_z = self.z_alive & alive_env[:, None] & (dist_p > 1.0)
-        step_x = torch.where(move_z, (dir_x * self.z_speed + push_x) * dt, torch.zeros_like(self.z_x))
-        step_z = torch.where(move_z, (dir_z * self.z_speed + push_z) * dt, torch.zeros_like(self.z_z))
+        # Decay PhD/explosive knockback velocity smoothly
+        kb_decay = math.exp(-7.5 * dt)
+        self.z_kb_x = self.z_kb_x * kb_decay
+        self.z_kb_z = self.z_kb_z * kb_decay
+
+        move_z = self.z_alive & alive_env[:, None] & ((dist_c > 1.0) | (self.z_kb_x.abs() > 0.2) | (self.z_kb_z.abs() > 0.2))
+        step_x = torch.where(move_z, (dir_x * self.z_speed + push_x + self.z_kb_x) * dt, torch.zeros_like(self.z_x))
+        step_z = torch.where(move_z, (dir_z * self.z_speed + push_z + self.z_kb_z) * dt, torch.zeros_like(self.z_z))
 
         old_zx, old_zz = self.z_x, self.z_z
         new_zx, new_zz = self._slide_resolve_zombies(self.z_x, self.z_z, step_x, step_z)
@@ -2484,27 +2733,43 @@ class VectorizedZombiesEnv:
         self.z_x = torch.where(move_z, new_zx, self.z_x)
         self.z_z = torch.where(move_z, new_zz, self.z_z)
 
-        # Zombie melee attacks against player (must be in same zone / unobstructed close distance)
+        # Zombie melee attacks against player (with REAL 0.28s Hit-Grace i-frames + 60% Armor + ZERO hit-fear penalty!)
         self.z_atk_cd = (self.z_atk_cd - dt).clamp(min=0.0)
+        p_zone = self._get_zone_idx(self.px, self.pz)
+        same_zone_p = z_zone == p_zone[:, None]
         dx_a = self.px[:, None] - self.z_x
         dz_a = self.pz[:, None] - self.z_z
         dist_a = torch.sqrt((dx_a * dx_a + dz_a * dz_a).clamp(min=1e-8))
-        can_hit = self.z_alive & alive_env[:, None] & same_zone & (dist_a <= self.z_atk_rng) & (self.z_atk_cd <= 0.0)
+        not_grace = (self.hit_grace_t <= 0.0)[:, None]
+        can_hit = (
+            self.z_alive
+            & alive_env[:, None]
+            & (~lured[:, None])
+            & same_zone_p
+            & not_grace
+            & (dist_a <= self.z_atk_rng)
+            & (self.z_atk_cd <= 0.0)
+            & (self.py[:, None] < 2.2)
+        )
         if can_hit.any():
-            atk_cd_val = torch.where(self.z_is_hound, torch.full_like(self.z_atk_cd, 0.90), torch.where(self.z_is_brute, torch.full_like(self.z_atk_cd, 1.35), torch.full_like(self.z_atk_cd, 1.10)))
+            atk_cd_val = torch.where(self.z_is_hound, 0.90, torch.where(self.z_is_brute, 1.35, 1.10))
             self.z_atk_cd = torch.where(can_hit, atk_cd_val, self.z_atk_cd)
-            hit_dmg = (can_hit.float() * self.z_atk_dmg).sum(dim=1)
-            hits = can_hit.float().sum(dim=1)
-            got_hit = hits > 0.0
-            # Authentic v2.0 Armor Vest: absorbs 60% of incoming damage into ballistic armor plates!
+            # Anti-windmill parity: at most ONE strike applies per hit-grace window!
+            hit_dmg = torch.where(can_hit, self.z_atk_dmg, torch.zeros_like(self.z_atk_dmg)).max(dim=1).values
+            got_hit = hit_dmg > 0.0
+            self.hit_grace_t = torch.where(got_hit, torch.full_like(self.hit_grace_t, HIT_GRACE_DURATION), self.hit_grace_t)
+
+            # 60% Armor Vest absorption
             absorb = torch.minimum(self.armor, hit_dmg * 0.60)
             self.armor = torch.where(got_hit, (self.armor - absorb).clamp(min=0.0), self.armor)
             hp_dmg = hit_dmg - absorb
             self.hp = torch.where(got_hit, self.hp - hp_dmg, self.hp)
             self.dmg_cd = torch.where(got_hit, torch.zeros_like(self.dmg_cd), self.dmg_cd)
-            reward -= hits * 3.0
 
-            # Solo Quick Revive self-revive check!
+            # NOTE: NO per-hit fear penalty! Only catastrophic DEATH is penalized (-85.0) so
+            # the policy freely takes 1 calculated armor/i-frame hit to burst out of a corner!
+
+            # Solo Quick Revive self-revive check
             lethal = alive_env & (self.hp <= 0.0)
             has_qr = (self.perks_mask & PERK_BIT["quick_revive"]) != 0
             revived = lethal & has_qr & (self.qr_uses < 3)
@@ -2513,18 +2778,18 @@ class VectorizedZombiesEnv:
                 self.qr_uses = torch.where(revived, self.qr_uses + 1, self.qr_uses)
                 self.hp = torch.where(revived, self.max_hp, self.hp)
                 knock = revived[:, None] & self.z_alive & (dist_a < 6.5)
-                kx = torch.where(knock, -(dx_a / dist_a) * 4.0, torch.zeros_like(dx_a))
-                kz = torch.where(knock, -(dz_a / dist_a) * 4.0, torch.zeros_like(dz_a))
+                kx = torch.where(knock, -(dx_a / dist_a) * 4.5, torch.zeros_like(dx_a))
+                kz = torch.where(knock, -(dz_a / dist_a) * 4.5, torch.zeros_like(dz_a))
                 self.z_x, self.z_z = self._slide_resolve_zombies(self.z_x, self.z_z, kx, kz)
 
             died = lethal & (~revived)
             self.done = self.done | died
-            reward -= died.float() * 22.0
+            reward -= died.float() * 85.0
 
         return reward
 
     # ========================================================================
-    # Pure Survival + Progression Fitness & Metrics Summary
+    # Pure Outcome Fitness & Eval Telemetry
     # ========================================================================
 
     def compute_fitness_batch(self) -> torch.Tensor:
@@ -2545,8 +2810,10 @@ class VectorizedZombiesEnv:
             + self.doors_opened_cnt * 240.0
             + self.power_on.float() * 480.0
             + self.perks_bought_cnt * 260.0
-            + self.weapons_bought_cnt * 180.0
-            + self.pap_cnt * 520.0
+            + self.weapons_bought_cnt * 120.0
+            - self.downgrades_cnt * 220.0
+            + self.pap_cnt * 620.0
+            + self.boss_kills * 800.0
             + self.pu_collected_cnt * 110.0
             + self.survival_t * 1.8
             + kite_score * 240.0

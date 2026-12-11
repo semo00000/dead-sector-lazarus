@@ -3326,7 +3326,19 @@ function fitGlbPropToGround(
  * Armor Benches, Ammo Caches, Crashed Extraction Chopper) with real Blender `.glb`
  * models once loaded. Safe to omit in headless tests.
  */
-export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
+function disposeObjectSubtree(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.geometry?.dispose();
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (m) m.dispose();
+      }
+    }
+  });
+}
+
+export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets, maxAnisotropy = 4): void {
   const anim = built.group.userData.anim as MapAnimData | undefined;
   const extTextures = assets.textures as ExtendedLoadedTextures;
   const extProps = assets.props as ExtendedLoadedProps;
@@ -3415,7 +3427,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
         nextTex.center.copy(oldMap.center);
         nextTex.rotation = oldMap.rotation;
         nextTex.colorSpace = THREE.SRGBColorSpace;
-        nextTex.anisotropy = 4;
+        nextTex.anisotropy = maxAnisotropy;
         nextTex.needsUpdate = true;
 
         m.map = nextTex;
@@ -3433,7 +3445,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
     papTex.wrapS = THREE.RepeatWrapping;
     papTex.wrapT = THREE.RepeatWrapping;
     papTex.colorSpace = THREE.SRGBColorSpace;
-    papTex.anisotropy = 4;
+    papTex.anisotropy = maxAnisotropy;
     papTex.needsUpdate = true;
     (built.textures as unknown as Record<string, THREE.Texture>).papCamo = papTex;
   }
@@ -3452,6 +3464,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
         const child = entry.group.children[i];
         if (child !== entry.light && child.name !== VIRTUAL_LIGHT_ANCHOR_NAME) {
           entry.group.remove(child);
+          disposeObjectSubtree(child);
         }
       }
 
@@ -3465,7 +3478,7 @@ export function applyLoadedAssets(built: BuiltMap, assets: LoadedAssets): void {
         : createPerkFallbackSignTexture(perkId);
       posterTex.flipY = false; // glTF 0..1 planar UVs on MarqueePanel
       posterTex.colorSpace = THREE.SRGBColorSpace;
-      posterTex.anisotropy = 4;
+      posterTex.anisotropy = maxAnisotropy;
       posterTex.needsUpdate = true;
       const posterMat = new THREE.MeshStandardMaterial({
         map: posterTex,
