@@ -2,8 +2,9 @@
 
 # DEAD SECTOR // PROJECT LAZARUS
 
-### Standalone Rust + Bevy 0.15.3 Vulkan Co-Op Zombies FPS & Pure-Neural `4×4` TarMAC Squad AI
+### Standalone Rust + Bevy 0.15.3 Vulkan Co-Op Zombies FPS & Pure-Neural `4×4` TarMAC Squad AI *(Early Alpha / Proof of Concept)*
 
+[![Status: Early Alpha](https://img.shields.io/badge/Status-Early%20Alpha%20%2F%20Proof%20of%20Concept-F59E0B?style=for-the-badge)](#known-alpha-limitations--bugs)
 [![Rust + Bevy 0.15.3](https://img.shields.io/badge/Engine-Rust%20%2B%20Bevy%200.15.3%20(Vulkan)-E63946?style=for-the-badge&logo=rust&logoColor=white)](native/)
 [![Neural AI](https://img.shields.io/badge/Neural%20AI-GEN%20550%20v5%20TarMAC%20(539K%20Params)-00B4D8?style=for-the-badge)](native/src/ai/)
 [![PyTorch CUDA 12.8](https://img.shields.io/badge/GPU%20Trainer-PyTorch%20CUDA%2012.8%20(RTX%205060%20Ti)-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](gpu_trainer/)
@@ -18,11 +19,19 @@
 
 </div>
 
+> [!WARNING]
+> **Early Alpha / Experimental Proof-of-Concept — Expect Bugs!**
+>
+> **DEAD SECTOR // Project Lazarus** is an **experimental research prototype and early playable alpha**, **not** a finished or production-ready game. It was built as a technical concept to explore pure-neural multi-agent FPS bots (`GRU-256 + 4×4 TarMAC`), headless Blender 5.3 PBR asset generation, and a modular Rust + Bevy Vulkan engine.
+>
+> **Expect plenty of rough edges and alpha bugs**, including quirky neural AI decisions (there are zero scripted combat/aimbot fallbacks), unpolished animations and collision edge cases, experimental wave/difficulty balance, and incomplete game-loop polish. See [Known Alpha Limitations & Bugs](#known-alpha-limitations--bugs) below before trying it out.
+
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Known Alpha Limitations & Bugs](#known-alpha-limitations--bugs)
 - [Visual Showcase (Native Rust + Bevy Vulkan)](#visual-showcase-native-rust--bevy-vulkan)
 - [Live Unstaged Gameplay Proof & Pro Critique Benchmarks](#live-unstaged-gameplay-proof--pro-critique-benchmarks)
 - [Pure-Neural `GEN 550 v5` TarMAC Squad AI Architecture](#pure-neural-gen-550-v5-tarmac-squad-ai-architecture)
@@ -55,6 +64,19 @@ Every AI decision — aiming, head tracking, reloading, kiting, melee finishers,
 | **Procedural Audio** | `44.1 kHz` real-time synthesized 5-layer firearms (bolt click, sub-bass punch, crack transient, concrete Moorer reverb tail, brass casing clink), boss horns, and reactor drone |
 | **Automated QA & Video Critique** | `26/26` Rust unit/integration tests + built-in unstaged `--record-run` H.264 `.mp4` & JSON telemetry profiler evaluated against a strict industry gameplay rubric |
 | **Dual Build Support** | Native desktop executable (`native/`) **plus** live Three.js + TypeScript web version deployed to [GitHub Pages](https://semo00000.github.io/dead-sector-lazarus/) |
+
+---
+
+## Known Alpha Limitations & Bugs
+
+Because this repository is an **early alpha concept build**, please keep these current limitations in mind:
+
+- **Experimental Pure-Neural AI Quirks**: The `GEN 550 v5` bots run 100% from reinforcement learning weights with no scripted overrides — they can still occasionally air-slash their knife while sprinting empty catwalks, hesitate near edge geometry, or make odd tactical choices when encountering unfamiliar states.
+- **Animation & Viewmodel Polish**: Some transitions (such as consecutive fire + melee ticks causing brief 1-frame knife/barrel overlap, or zombies standing idle during the 7-second `Aether Shroud` cloak instead of wandering) are still rough.
+- **Wave & Difficulty Balance**: Early-round pressure, high-round scaling, boss tuning, and economy pacing are still experimental and have only been playtested in short runs rather than full multi-hour sessions.
+- **Physics, Nav & Map Edge Cases**: Multi-floor collision, stairs, and 3D A* pathfinding received a major fix pass, but corner-case clipping or geometry snags can still occur in untested spots.
+- **Platform & Build Coverage**: Tested primarily on **Windows 11 + NVIDIA RTX 5060 Ti (Vulkan)**; Linux/macOS Vulkan/Metal builds, varied GPU drivers, and ultrawide aspect ratios are untested.
+- **Concept Scope**: Many planned Call of Duty Zombies systems (full Mystery Box rotation, Easter Egg quest polish, dedicated multiplayer netcode, full voice acting/SFX libraries, and meta-progression) are either stubbed, procedural, or out of scope for this proof-of-concept.
 
 ---
 
