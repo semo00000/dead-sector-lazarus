@@ -1,0 +1,24 @@
+[package]
+name = "dead-sector-lazarus"
+version = "0.5.0"
+edition = "2021"
+description = "DEAD SECTOR: Project Lazarus — Standalone Rust + Bevy 3D Tactical Horror FPS with 4-AI Adaptable TarMAC Neural Squad"
+
+[dependencies]
+bevy = { version = "0.15.3", features = ["jpeg", "tonemapping_luts", "wav"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+rand = "0.8"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

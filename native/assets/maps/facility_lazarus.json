@@ -1,0 +1,2652 @@
+{
+  "id": "facility_lazarus",
+  "name": "FACILITY LAZARUS // 3-FLOOR BLACK-SITE",
+  "glb": "maps/facility_lazarus.glb",
+  "bounds": {
+    "min_x": -22.5,
+    "max_x": 22.5,
+    "min_y": -4.8,
+    "max_y": 8.6,
+    "min_z": -28.5,
+    "max_z": 24.5
+  },
+  "squad_spawns": [
+    {
+      "x": -2.2,
+      "y": 0.0,
+      "z": 19.5,
+      "yaw": 0.0
+    },
+    {
+      "x": 2.2,
+      "y": 0.0,
+      "z": 19.5,
+      "yaw": 0.0
+    },
+    {
+      "x": -3.2,
+      "y": 0.0,
+      "z": 21.5,
+      "yaw": 0.0
+    },
+    {
+      "x": 3.2,
+      "y": 0.0,
+      "z": 21.5,
+      "yaw": 0.0
+    }
+  ],
+  "power_switch": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": -26.8,
+    "floor": 0
+  },
+  "pack_a_punch": {
+    "x": 0.0,
+    "y": 4.2,
+    "z": -16.8,
+    "floor": 1
+  },
+  "relays": [
+    {
+      "id": "relay_biolab",
+      "name": "BIO-LAB CONTAINMENT RELAY",
+      "x": 17.5,
+      "y": 0.0,
+      "z": 2.0,
+      "floor": 0
+    },
+    {
+      "id": "relay_generator",
+      "name": "GENERATOR CORE RELAY",
+      "x": -9.5,
+      "y": 0.0,
+      "z": -23.5,
+      "floor": 0
+    },
+    {
+      "id": "relay_vault",
+      "name": "REACTOR VAULT RELAY",
+      "x": 0.0,
+      "y": -4.2,
+      "z": 4.8,
+      "floor": -1
+    }
+  ],
+  "warden_spawn": {
+    "x": 0.0,
+    "y": -4.2,
+    "z": -8.5,
+    "floor": -1
+  },
+  "wall_buys": [
+    {
+      "weapon_id": "m14",
+      "cost": 500,
+      "x": -11.5,
+      "y": 0.0,
+      "z": 23.0,
+      "floor": 0
+    },
+    {
+      "weapon_id": "mp40",
+      "cost": 1000,
+      "x": -18.5,
+      "y": 0.0,
+      "z": 8.0,
+      "floor": 0
+    },
+    {
+      "weapon_id": "stg44",
+      "cost": 1500,
+      "x": -12.0,
+      "y": 4.2,
+      "z": -4.5,
+      "floor": 1
+    },
+    {
+      "weapon_id": "ak74u",
+      "cost": 1200,
+      "x": 12.0,
+      "y": 4.2,
+      "z": -4.5,
+      "floor": 1
+    },
+    {
+      "weapon_id": "galil",
+      "cost": 2000,
+      "x": 10.5,
+      "y": 0.0,
+      "z": -25.0,
+      "floor": 0
+    }
+  ],
+  "perks": [
+    {
+      "perk_id": "juggernog",
+      "name": "JUGGERNOG",
+      "cost": 2500,
+      "x": -20.6,
+      "y": 0.0,
+      "z": 2.0,
+      "floor": 0
+    },
+    {
+      "perk_id": "speed_cola",
+      "name": "SPEED COLA",
+      "cost": 3000,
+      "x": 12.2,
+      "y": 4.2,
+      "z": -16.8,
+      "floor": 1
+    },
+    {
+      "perk_id": "double_tap",
+      "name": "DOUBLE TAP II",
+      "cost": 2000,
+      "x": -12.2,
+      "y": 4.2,
+      "z": -16.8,
+      "floor": 1
+    },
+    {
+      "perk_id": "stamin_up",
+      "name": "STAMIN-UP",
+      "cost": 2000,
+      "x": 11.5,
+      "y": 0.0,
+      "z": 22.8,
+      "floor": 0
+    }
+  ],
+  "zombie_spawns": [
+    {
+      "x": -8.2,
+      "y": 0.0,
+      "z": 9.2,
+      "floor": 0
+    },
+    {
+      "x": 8.2,
+      "y": 0.0,
+      "z": 9.2,
+      "floor": 0
+    },
+    {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 5.5,
+      "floor": 0
+    },
+    {
+      "x": -18.5,
+      "y": 0.0,
+      "z": 0.0,
+      "floor": 0
+    },
+    {
+      "x": 18.5,
+      "y": 0.0,
+      "z": 9.5,
+      "floor": 0
+    },
+    {
+      "x": -11.5,
+      "y": 4.2,
+      "z": -10.0,
+      "floor": 1
+    },
+    {
+      "x": 11.5,
+      "y": 4.2,
+      "z": -10.0,
+      "floor": 1
+    },
+    {
+      "x": -8.5,
+      "y": 0.0,
+      "z": -25.0,
+      "floor": 0
+    },
+    {
+      "x": 8.5,
+      "y": 0.0,
+      "z": -25.0,
+      "floor": 0
+    },
+    {
+      "x": -11.4,
+      "y": -4.2,
+      "z": -6.5,
+      "floor": -1
+    },
+    {
+      "x": 11.4,
+      "y": -4.2,
+      "z": -6.5,
+      "floor": -1
+    },
+    {
+      "x": 0.0,
+      "y": -4.2,
+      "z": 5.5,
+      "floor": -1
+    },
+    {
+      "x": -11.8,
+      "y": 0.0,
+      "z": 17.5,
+      "floor": 0
+    },
+    {
+      "x": 11.8,
+      "y": 0.0,
+      "z": 17.5,
+      "floor": 0
+    },
+    {
+      "x": -11.8,
+      "y": 0.0,
+      "z": -2.0,
+      "floor": 0
+    },
+    {
+      "x": 11.8,
+      "y": 0.0,
+      "z": -2.0,
+      "floor": 0
+    }
+  ],
+  "walkable_surfaces": [
+    {
+      "id": "slab_courtyard",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": 14.0,
+      "min_z": 6.5,
+      "max_z": 24.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_armory",
+      "kind": "flat",
+      "min_x": -22.0,
+      "max_x": -14.0,
+      "min_z": -8.0,
+      "max_z": 18.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_biolab",
+      "kind": "flat",
+      "min_x": 14.0,
+      "max_x": 22.0,
+      "min_z": -8.0,
+      "max_z": 18.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_atrium_w",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": -9.5,
+      "min_z": -12.0,
+      "max_z": 6.5,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_atrium_e",
+      "kind": "flat",
+      "min_x": 9.5,
+      "max_x": 14.0,
+      "min_z": -12.0,
+      "max_z": 6.5,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_center_bridge",
+      "kind": "flat",
+      "min_x": -2.4,
+      "max_x": 2.4,
+      "min_z": -12.0,
+      "max_z": 6.5,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_generator_w",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": -9.6,
+      "min_z": -28.0,
+      "max_z": -12.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_generator_c",
+      "kind": "flat",
+      "min_x": -6.4,
+      "max_x": 6.4,
+      "min_z": -28.0,
+      "max_z": -12.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_generator_e",
+      "kind": "flat",
+      "min_x": 9.6,
+      "max_x": 14.0,
+      "min_z": -28.0,
+      "max_z": -12.0,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_generator_n",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": 14.0,
+      "min_z": -28.0,
+      "max_z": -16.5,
+      "y_min_z": 0.0,
+      "y_max_z": 0.0,
+      "floor": 0
+    },
+    {
+      "id": "slab_reactor_vault",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": 14.0,
+      "min_z": -12.5,
+      "max_z": 7.5,
+      "y_min_z": -4.2,
+      "y_max_z": -4.2,
+      "floor": -1
+    },
+    {
+      "id": "slab_catwalk_w",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": -9.8,
+      "min_z": -12.5,
+      "max_z": 2.0,
+      "y_min_z": 4.2,
+      "y_max_z": 4.2,
+      "floor": 1
+    },
+    {
+      "id": "slab_catwalk_e",
+      "kind": "flat",
+      "min_x": 9.8,
+      "max_x": 14.0,
+      "min_z": -12.5,
+      "max_z": 2.0,
+      "y_min_z": 4.2,
+      "y_max_z": 4.2,
+      "floor": 1
+    },
+    {
+      "id": "slab_command_overlook",
+      "kind": "flat",
+      "min_x": -14.0,
+      "max_x": 14.0,
+      "min_z": -18.5,
+      "max_z": -12.0,
+      "y_min_z": 4.2,
+      "y_max_z": 4.2,
+      "floor": 1
+    },
+    {
+      "id": "stair_up_west",
+      "kind": "ramp",
+      "min_x": -13.6,
+      "max_x": -10.4,
+      "min_z": 2.0,
+      "max_z": 12.0,
+      "y_min_z": 4.2,
+      "y_max_z": 0.0,
+      "floor": 1
+    },
+    {
+      "id": "stair_up_east",
+      "kind": "ramp",
+      "min_x": 10.4,
+      "max_x": 13.6,
+      "min_z": 2.0,
+      "max_z": 12.0,
+      "y_min_z": 4.2,
+      "y_max_z": 0.0,
+      "floor": 1
+    },
+    {
+      "id": "ramp_down_west",
+      "kind": "ramp",
+      "min_x": -9.6,
+      "max_x": -6.4,
+      "min_z": -16.5,
+      "max_z": -6.5,
+      "y_min_z": 0.0,
+      "y_max_z": -4.2,
+      "floor": -1
+    },
+    {
+      "id": "ramp_down_east",
+      "kind": "ramp",
+      "min_x": 6.4,
+      "max_x": 9.6,
+      "min_z": -16.5,
+      "max_z": -6.5,
+      "y_min_z": 0.0,
+      "y_max_z": -4.2,
+      "floor": -1
+    }
+  ],
+  "colliders": [
+    {
+      "id": "stair_up_west_guard_col_0_0",
+      "tag": "stair_rail",
+      "min_x": -13.62,
+      "max_x": -13.46,
+      "min_y": -0.15,
+      "max_y": 2.2,
+      "min_z": 9.5,
+      "max_z": 12.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_0_1",
+      "tag": "stair_rail",
+      "min_x": -13.62,
+      "max_x": -13.46,
+      "min_y": 0.9,
+      "max_y": 3.25,
+      "min_z": 7.0,
+      "max_z": 9.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_0_2",
+      "tag": "stair_rail",
+      "min_x": -13.62,
+      "max_x": -13.46,
+      "min_y": 1.95,
+      "max_y": 4.3,
+      "min_z": 4.5,
+      "max_z": 7.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_0_3",
+      "tag": "stair_rail",
+      "min_x": -13.62,
+      "max_x": -13.46,
+      "min_y": 3.0,
+      "max_y": 5.35,
+      "min_z": 2.0,
+      "max_z": 4.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_1_0",
+      "tag": "stair_rail",
+      "min_x": -10.54,
+      "max_x": -10.38,
+      "min_y": -0.15,
+      "max_y": 2.2,
+      "min_z": 9.5,
+      "max_z": 12.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_1_1",
+      "tag": "stair_rail",
+      "min_x": -10.54,
+      "max_x": -10.38,
+      "min_y": 0.9,
+      "max_y": 3.25,
+      "min_z": 7.0,
+      "max_z": 9.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_1_2",
+      "tag": "stair_rail",
+      "min_x": -10.54,
+      "max_x": -10.38,
+      "min_y": 1.95,
+      "max_y": 4.3,
+      "min_z": 4.5,
+      "max_z": 7.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_west_guard_col_1_3",
+      "tag": "stair_rail",
+      "min_x": -10.54,
+      "max_x": -10.38,
+      "min_y": 3.0,
+      "max_y": 5.35,
+      "min_z": 2.0,
+      "max_z": 4.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_0_0",
+      "tag": "stair_rail",
+      "min_x": 10.38,
+      "max_x": 10.54,
+      "min_y": -0.15,
+      "max_y": 2.2,
+      "min_z": 9.5,
+      "max_z": 12.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_0_1",
+      "tag": "stair_rail",
+      "min_x": 10.38,
+      "max_x": 10.54,
+      "min_y": 0.9,
+      "max_y": 3.25,
+      "min_z": 7.0,
+      "max_z": 9.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_0_2",
+      "tag": "stair_rail",
+      "min_x": 10.38,
+      "max_x": 10.54,
+      "min_y": 1.95,
+      "max_y": 4.3,
+      "min_z": 4.5,
+      "max_z": 7.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_0_3",
+      "tag": "stair_rail",
+      "min_x": 10.38,
+      "max_x": 10.54,
+      "min_y": 3.0,
+      "max_y": 5.35,
+      "min_z": 2.0,
+      "max_z": 4.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_1_0",
+      "tag": "stair_rail",
+      "min_x": 13.46,
+      "max_x": 13.62,
+      "min_y": -0.15,
+      "max_y": 2.2,
+      "min_z": 9.5,
+      "max_z": 12.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_1_1",
+      "tag": "stair_rail",
+      "min_x": 13.46,
+      "max_x": 13.62,
+      "min_y": 0.9,
+      "max_y": 3.25,
+      "min_z": 7.0,
+      "max_z": 9.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_1_2",
+      "tag": "stair_rail",
+      "min_x": 13.46,
+      "max_x": 13.62,
+      "min_y": 1.95,
+      "max_y": 4.3,
+      "min_z": 4.5,
+      "max_z": 7.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "stair_up_east_guard_col_1_3",
+      "tag": "stair_rail",
+      "min_x": 13.46,
+      "max_x": 13.62,
+      "min_y": 3.0,
+      "max_y": 5.35,
+      "min_z": 2.0,
+      "max_z": 4.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_0_0",
+      "tag": "stair_rail",
+      "min_x": -9.62,
+      "max_x": -9.46,
+      "min_y": -1.2,
+      "max_y": 1.15,
+      "min_z": -16.5,
+      "max_z": -14.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_0_1",
+      "tag": "stair_rail",
+      "min_x": -9.62,
+      "max_x": -9.46,
+      "min_y": -2.25,
+      "max_y": 0.1,
+      "min_z": -14.0,
+      "max_z": -11.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_0_2",
+      "tag": "stair_rail",
+      "min_x": -9.62,
+      "max_x": -9.46,
+      "min_y": -3.3,
+      "max_y": -0.95,
+      "min_z": -11.5,
+      "max_z": -9.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_0_3",
+      "tag": "stair_rail",
+      "min_x": -9.62,
+      "max_x": -9.46,
+      "min_y": -4.35,
+      "max_y": -2.0,
+      "min_z": -9.0,
+      "max_z": -6.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_1_0",
+      "tag": "stair_rail",
+      "min_x": -6.54,
+      "max_x": -6.38,
+      "min_y": -1.2,
+      "max_y": 1.15,
+      "min_z": -16.5,
+      "max_z": -14.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_1_1",
+      "tag": "stair_rail",
+      "min_x": -6.54,
+      "max_x": -6.38,
+      "min_y": -2.25,
+      "max_y": 0.1,
+      "min_z": -14.0,
+      "max_z": -11.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_1_2",
+      "tag": "stair_rail",
+      "min_x": -6.54,
+      "max_x": -6.38,
+      "min_y": -3.3,
+      "max_y": -0.95,
+      "min_z": -11.5,
+      "max_z": -9.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_west_guard_col_1_3",
+      "tag": "stair_rail",
+      "min_x": -6.54,
+      "max_x": -6.38,
+      "min_y": -4.35,
+      "max_y": -2.0,
+      "min_z": -9.0,
+      "max_z": -6.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_0_0",
+      "tag": "stair_rail",
+      "min_x": 6.38,
+      "max_x": 6.54,
+      "min_y": -1.2,
+      "max_y": 1.15,
+      "min_z": -16.5,
+      "max_z": -14.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_0_1",
+      "tag": "stair_rail",
+      "min_x": 6.38,
+      "max_x": 6.54,
+      "min_y": -2.25,
+      "max_y": 0.1,
+      "min_z": -14.0,
+      "max_z": -11.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_0_2",
+      "tag": "stair_rail",
+      "min_x": 6.38,
+      "max_x": 6.54,
+      "min_y": -3.3,
+      "max_y": -0.95,
+      "min_z": -11.5,
+      "max_z": -9.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_0_3",
+      "tag": "stair_rail",
+      "min_x": 6.38,
+      "max_x": 6.54,
+      "min_y": -4.35,
+      "max_y": -2.0,
+      "min_z": -9.0,
+      "max_z": -6.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_1_0",
+      "tag": "stair_rail",
+      "min_x": 9.46,
+      "max_x": 9.62,
+      "min_y": -1.2,
+      "max_y": 1.15,
+      "min_z": -16.5,
+      "max_z": -14.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_1_1",
+      "tag": "stair_rail",
+      "min_x": 9.46,
+      "max_x": 9.62,
+      "min_y": -2.25,
+      "max_y": 0.1,
+      "min_z": -14.0,
+      "max_z": -11.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_1_2",
+      "tag": "stair_rail",
+      "min_x": 9.46,
+      "max_x": 9.62,
+      "min_y": -3.3,
+      "max_y": -0.95,
+      "min_z": -11.5,
+      "max_z": -9.0,
+      "blocks_bullets": false
+    },
+    {
+      "id": "ramp_down_east_guard_col_1_3",
+      "tag": "stair_rail",
+      "min_x": 9.46,
+      "max_x": 9.62,
+      "min_y": -4.35,
+      "max_y": -2.0,
+      "min_z": -9.0,
+      "max_z": -6.5,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_up_w_s_col",
+      "tag": "railing",
+      "min_x": -9.97,
+      "max_x": -9.75,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -3.05,
+      "max_z": 1.85,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_up_w_n_col",
+      "tag": "railing",
+      "min_x": -9.97,
+      "max_x": -9.75,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -12.05,
+      "max_z": -5.75,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_up_e_s_col",
+      "tag": "railing",
+      "min_x": 9.75,
+      "max_x": 9.97,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -3.05,
+      "max_z": 1.85,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_up_e_n_col",
+      "tag": "railing",
+      "min_x": 9.75,
+      "max_x": 9.97,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -12.05,
+      "max_z": -5.75,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_overlook_sw_col",
+      "tag": "railing",
+      "min_x": -9.85,
+      "max_x": -1.75,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -12.17,
+      "max_z": -11.95,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_overlook_se_col",
+      "tag": "railing",
+      "min_x": 1.75,
+      "max_x": 9.85,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -12.17,
+      "max_z": -11.95,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_overlook_n_col",
+      "tag": "railing",
+      "min_x": -13.85,
+      "max_x": 13.85,
+      "min_y": 4.2,
+      "max_y": 5.35,
+      "min_z": -18.55,
+      "max_z": -18.33,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_w_n_col",
+      "tag": "railing",
+      "min_x": -9.67,
+      "max_x": -9.45,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -11.85,
+      "max_z": -3.75,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_w_s_col",
+      "tag": "railing",
+      "min_x": -9.67,
+      "max_x": -9.45,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -1.05,
+      "max_z": 6.45,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_e_n_col",
+      "tag": "railing",
+      "min_x": 9.45,
+      "max_x": 9.67,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -11.85,
+      "max_z": -3.75,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_e_s_col",
+      "tag": "railing",
+      "min_x": 9.45,
+      "max_x": 9.67,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -1.05,
+      "max_z": 6.45,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_s_w_col",
+      "tag": "railing",
+      "min_x": -9.55,
+      "max_x": -2.35,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": 6.4,
+      "max_z": 6.62,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_pit_s_e_col",
+      "tag": "railing",
+      "min_x": 2.35,
+      "max_x": 9.55,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": 6.4,
+      "max_z": 6.62,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_bridge_w_col",
+      "tag": "railing",
+      "min_x": -2.47,
+      "max_x": -2.25,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -11.55,
+      "max_z": 6.05,
+      "blocks_bullets": false
+    },
+    {
+      "id": "rail_bridge_e_col",
+      "tag": "railing",
+      "min_x": 2.25,
+      "max_x": 2.47,
+      "min_y": 0.0,
+      "max_y": 1.15,
+      "min_z": -11.55,
+      "max_z": 6.05,
+      "blocks_bullets": false
+    },
+    {
+      "id": "wall_south_outer",
+      "tag": "wall",
+      "min_x": -14.5,
+      "max_x": 14.5,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": 24.0,
+      "max_z": 24.65,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_north_outer",
+      "tag": "wall",
+      "min_x": -14.5,
+      "max_x": 14.5,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -28.65,
+      "max_z": -28.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_south",
+      "tag": "wall",
+      "min_x": -14.5,
+      "max_x": 14.5,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": 7.2,
+      "max_z": 7.8,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_north_w",
+      "tag": "wall",
+      "min_x": -14.5,
+      "max_x": -9.6,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": -12.6,
+      "max_z": -12.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_north_c",
+      "tag": "wall",
+      "min_x": -6.4,
+      "max_x": 6.4,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": -12.6,
+      "max_z": -12.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_north_e",
+      "tag": "wall",
+      "min_x": 9.6,
+      "max_x": 14.5,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": -12.6,
+      "max_z": -12.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_west",
+      "tag": "wall",
+      "min_x": -14.5,
+      "max_x": -13.9,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": -12.6,
+      "max_z": 7.8,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_vault_east",
+      "tag": "wall",
+      "min_x": 13.9,
+      "max_x": 14.5,
+      "min_y": -4.2,
+      "max_y": 0.0,
+      "min_z": -12.6,
+      "max_z": 7.8,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_armory_west",
+      "tag": "wall",
+      "min_x": -22.65,
+      "max_x": -22.0,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": -8.5,
+      "max_z": 18.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_armory_south",
+      "tag": "wall",
+      "min_x": -22.5,
+      "max_x": -14.0,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": 18.0,
+      "max_z": 18.65,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_armory_north",
+      "tag": "wall",
+      "min_x": -22.5,
+      "max_x": -14.0,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": -8.65,
+      "max_z": -8.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_biolab_east",
+      "tag": "wall",
+      "min_x": 22.0,
+      "max_x": 22.65,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": -8.5,
+      "max_z": 18.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_biolab_south",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 22.5,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": 18.0,
+      "max_z": 18.65,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_biolab_north",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 22.5,
+      "min_y": 0.0,
+      "max_y": 4.8,
+      "min_z": -8.65,
+      "max_z": -8.0,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_w_1",
+      "tag": "wall",
+      "min_x": -14.65,
+      "max_x": -14.0,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": 16.5,
+      "max_z": 24.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_w_2",
+      "tag": "wall",
+      "min_x": -14.65,
+      "max_x": -14.0,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -1.5,
+      "max_z": 12.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_w_3",
+      "tag": "wall",
+      "min_x": -14.65,
+      "max_x": -14.0,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -28.5,
+      "max_z": -5.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_w_hdr1",
+      "tag": "wall",
+      "min_x": -14.65,
+      "max_x": -14.0,
+      "min_y": 3.5,
+      "max_y": 8.4,
+      "min_z": 12.5,
+      "max_z": 16.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_w_hdr2",
+      "tag": "wall",
+      "min_x": -14.65,
+      "max_x": -14.0,
+      "min_y": 3.5,
+      "max_y": 8.4,
+      "min_z": -5.5,
+      "max_z": -1.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_e_1",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 14.65,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": 16.5,
+      "max_z": 24.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_e_2",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 14.65,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -1.5,
+      "max_z": 12.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_e_3",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 14.65,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -28.5,
+      "max_z": -5.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_e_hdr1",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 14.65,
+      "min_y": 3.5,
+      "max_y": 8.4,
+      "min_z": 12.5,
+      "max_z": 16.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "wall_part_e_hdr2",
+      "tag": "wall",
+      "min_x": 14.0,
+      "max_x": 14.65,
+      "min_y": 3.5,
+      "max_y": 8.4,
+      "min_z": -5.5,
+      "max_z": -1.5,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_court_0_shaft",
+      "tag": "pillar",
+      "min_x": -7.02,
+      "max_x": -5.98,
+      "min_y": 0.0,
+      "max_y": 4.55,
+      "min_z": 17.48,
+      "max_z": 18.52,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_court_1_shaft",
+      "tag": "pillar",
+      "min_x": 5.98,
+      "max_x": 7.02,
+      "min_y": 0.0,
+      "max_y": 4.55,
+      "min_z": 17.48,
+      "max_z": 18.52,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_court_2_shaft",
+      "tag": "pillar",
+      "min_x": -7.02,
+      "max_x": -5.98,
+      "min_y": 0.0,
+      "max_y": 4.55,
+      "min_z": 10.98,
+      "max_z": 12.02,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_court_3_shaft",
+      "tag": "pillar",
+      "min_x": 5.98,
+      "max_x": 7.02,
+      "min_y": 0.0,
+      "max_y": 4.55,
+      "min_z": 10.98,
+      "max_z": 12.02,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_gen_0_shaft",
+      "tag": "pillar",
+      "min_x": -7.12,
+      "max_x": -5.88,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -22.12,
+      "max_z": -20.88,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_gen_1_shaft",
+      "tag": "pillar",
+      "min_x": 5.88,
+      "max_x": 7.12,
+      "min_y": 0.0,
+      "max_y": 8.4,
+      "min_z": -22.12,
+      "max_z": -20.88,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_vault_0_shaft",
+      "tag": "pillar",
+      "min_x": -10.08,
+      "max_x": -8.72,
+      "min_y": -4.2,
+      "max_y": 8.4,
+      "min_z": -10.68,
+      "max_z": -9.32,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_vault_1_shaft",
+      "tag": "pillar",
+      "min_x": 8.72,
+      "max_x": 10.08,
+      "min_y": -4.2,
+      "max_y": 8.4,
+      "min_z": -10.68,
+      "max_z": -9.32,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_vault_2_shaft",
+      "tag": "pillar",
+      "min_x": -10.08,
+      "max_x": -8.72,
+      "min_y": -4.2,
+      "max_y": 8.4,
+      "min_z": 4.52,
+      "max_z": 5.88,
+      "blocks_bullets": true
+    },
+    {
+      "id": "pil_vault_3_shaft",
+      "tag": "pillar",
+      "min_x": 8.72,
+      "max_x": 10.08,
+      "min_y": -4.2,
+      "max_y": 8.4,
+      "min_z": 4.52,
+      "max_z": 5.88,
+      "blocks_bullets": true
+    },
+    {
+      "id": "cover_barrier_w",
+      "tag": "cover",
+      "min_x": -8.58,
+      "max_x": -7.02,
+      "min_y": 0.0,
+      "max_y": 1.18,
+      "min_z": 11.06,
+      "max_z": 11.74,
+      "blocks_bullets": false
+    },
+    {
+      "id": "cover_barrier_e",
+      "tag": "cover",
+      "min_x": 7.02,
+      "max_x": 8.58,
+      "min_y": 0.0,
+      "max_y": 1.18,
+      "min_z": 11.06,
+      "max_z": 11.74,
+      "blocks_bullets": false
+    },
+    {
+      "id": "reactor_core_col",
+      "tag": "reactor_core",
+      "min_x": -1.75,
+      "max_x": 1.75,
+      "min_y": -4.2,
+      "max_y": -0.35,
+      "min_z": -4.25,
+      "max_z": -0.75,
+      "blocks_bullets": true
+    },
+    {
+      "id": "biovat_col_0",
+      "tag": "prop",
+      "min_x": 19.549999999999997,
+      "max_x": 21.25,
+      "min_y": 0.0,
+      "max_y": 3.65,
+      "min_z": 6.65,
+      "max_z": 8.35,
+      "blocks_bullets": true
+    },
+    {
+      "id": "biovat_col_1",
+      "tag": "prop",
+      "min_x": 19.549999999999997,
+      "max_x": 21.25,
+      "min_y": 0.0,
+      "max_y": 3.65,
+      "min_z": 1.15,
+      "max_z": 2.85,
+      "blocks_bullets": true
+    },
+    {
+      "id": "biovat_col_2",
+      "tag": "prop",
+      "min_x": 19.549999999999997,
+      "max_x": 21.25,
+      "min_y": 0.0,
+      "max_y": 3.65,
+      "min_z": -4.35,
+      "max_z": -2.65,
+      "blocks_bullets": true
+    }
+  ],
+  "doors": [
+    {
+      "id": "door_armory",
+      "name": "WEST ARMORY BLAST DOOR",
+      "cost": 750,
+      "x": -14.0,
+      "y": 0.0,
+      "z": 14.5,
+      "w": 0.55,
+      "h": 3.5,
+      "d": 4.0,
+      "floor": 0
+    },
+    {
+      "id": "door_biolab",
+      "name": "BIO-CONTAINMENT LAB BULKHEAD",
+      "cost": 1000,
+      "x": 14.0,
+      "y": 0.0,
+      "z": 14.5,
+      "w": 0.55,
+      "h": 3.5,
+      "d": 4.0,
+      "floor": 0
+    },
+    {
+      "id": "door_armory_north",
+      "name": "ARMORY ATRIUM GATE",
+      "cost": 1000,
+      "x": -14.0,
+      "y": 0.0,
+      "z": -3.5,
+      "w": 0.55,
+      "h": 3.5,
+      "d": 4.0,
+      "floor": 0
+    },
+    {
+      "id": "door_biolab_north",
+      "name": "BIO-LAB ATRIUM GATE",
+      "cost": 1250,
+      "x": 14.0,
+      "y": 0.0,
+      "z": -3.5,
+      "w": 0.55,
+      "h": 3.5,
+      "d": 4.0,
+      "floor": 0
+    }
+  ],
+  "lights": [
+    {
+      "x": 0.0,
+      "y": 4.22,
+      "z": 16.0,
+      "color": [
+        1.0,
+        0.74,
+        0.46
+      ],
+      "intensity": 165000.0,
+      "range": 24.0,
+      "shadows": true,
+      "kind": "spot"
+    },
+    {
+      "x": -9.5,
+      "y": 3.55,
+      "z": 19.0,
+      "color": [
+        1.0,
+        0.38,
+        0.18
+      ],
+      "intensity": 48000.0,
+      "range": 13.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 9.5,
+      "y": 3.55,
+      "z": 19.0,
+      "color": [
+        0.42,
+        0.76,
+        0.96
+      ],
+      "intensity": 48000.0,
+      "range": 13.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 0.0,
+      "y": 7.85,
+      "z": 2.2,
+      "color": [
+        0.72,
+        0.86,
+        1.0
+      ],
+      "intensity": 340000.0,
+      "range": 36.0,
+      "shadows": true,
+      "kind": "spot"
+    },
+    {
+      "x": 0.0,
+      "y": 7.85,
+      "z": -6.5,
+      "color": [
+        0.46,
+        0.78,
+        1.0
+      ],
+      "intensity": 290000.0,
+      "range": 34.0,
+      "shadows": true,
+      "kind": "spot"
+    },
+    {
+      "x": 0.0,
+      "y": -1.8,
+      "z": -2.5,
+      "color": [
+        0.08,
+        0.82,
+        1.0
+      ],
+      "intensity": 145000.0,
+      "range": 20.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 0.0,
+      "y": -0.35,
+      "z": -7.8,
+      "color": [
+        0.96,
+        0.34,
+        0.14
+      ],
+      "intensity": 195000.0,
+      "range": 20.0,
+      "shadows": true,
+      "kind": "spot"
+    },
+    {
+      "x": 0.0,
+      "y": 7.55,
+      "z": -16.2,
+      "color": [
+        0.68,
+        0.34,
+        1.0
+      ],
+      "intensity": 225000.0,
+      "range": 18.0,
+      "shadows": true,
+      "kind": "spot"
+    },
+    {
+      "x": -11.5,
+      "y": 7.2,
+      "z": -4.0,
+      "color": [
+        0.66,
+        0.82,
+        1.0
+      ],
+      "intensity": 68000.0,
+      "range": 15.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 11.5,
+      "y": 7.2,
+      "z": -4.0,
+      "color": [
+        0.66,
+        0.82,
+        1.0
+      ],
+      "intensity": 68000.0,
+      "range": 15.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": -18.0,
+      "y": 3.9,
+      "z": 5.0,
+      "color": [
+        1.0,
+        0.66,
+        0.3
+      ],
+      "intensity": 88000.0,
+      "range": 12.5,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 18.0,
+      "y": 3.8,
+      "z": 2.0,
+      "color": [
+        0.16,
+        0.92,
+        0.44
+      ],
+      "intensity": 86000.0,
+      "range": 12.0,
+      "shadows": false,
+      "kind": "point"
+    },
+    {
+      "x": 0.0,
+      "y": 7.85,
+      "z": -23.0,
+      "color": [
+        0.8,
+        0.9,
+        1.0
+      ],
+      "intensity": 210000.0,
+      "range": 25.0,
+      "shadows": true,
+      "kind": "spot"
+    }
+  ],
+  "props": [
+    {
+      "model": "models/hero/jersey_barrier_weathered.glb",
+      "x": -7.8,
+      "y": 0.003,
+      "z": 11.4,
+      "ry": 0.0,
+      "scale": 1.0
+    },
+    {
+      "model": "models/hero/jersey_barrier_weathered.glb",
+      "x": 7.8,
+      "y": 0.003,
+      "z": 11.4,
+      "ry": 0.0,
+      "scale": 1.0
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -7.6,
+      "y": 0.117,
+      "z": 18.1,
+      "ry": 0.22,
+      "scale": 1.15
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": -7.55,
+      "y": 0.442,
+      "z": 18.05,
+      "ry": 1.05,
+      "scale": 1.32
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": 7.6,
+      "y": 0.117,
+      "z": 18.1,
+      "ry": -0.25,
+      "scale": 1.15
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": 7.55,
+      "y": 0.442,
+      "z": 18.05,
+      "ry": 0.55,
+      "scale": 1.32
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": 7.8,
+      "y": 0.027,
+      "z": 11.88,
+      "ry": 0.75,
+      "scale": 1.3
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": -9.6,
+      "y": 0.007,
+      "z": 22.0,
+      "ry": 0.4,
+      "scale": 1.06
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": -8.8,
+      "y": 0.007,
+      "z": 22.4,
+      "ry": 1.9,
+      "scale": 1.02
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 8.8,
+      "y": 0.007,
+      "z": 21.8,
+      "ry": 0.9,
+      "scale": 1.06
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 9.5,
+      "y": 0.007,
+      "z": 22.2,
+      "ry": 2.4,
+      "scale": 1.0
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -12.2,
+      "y": 0.124,
+      "z": 21.2,
+      "ry": 0.08,
+      "scale": 1.22
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -12.2,
+      "y": 0.549,
+      "z": 21.2,
+      "ry": 0.14,
+      "scale": 1.08
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": 12.0,
+      "y": 0.12,
+      "z": 19.5,
+      "ry": -0.15,
+      "scale": 1.18
+    },
+    {
+      "model": "models/props/korean_fire_extinguisher_01/korean_fire_extinguisher_01_1k.gltf",
+      "x": -13.65,
+      "y": 0.02,
+      "z": 22.8,
+      "ry": 1.57,
+      "scale": 0.95
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -4.1,
+      "y": 0.114,
+      "z": 7.6,
+      "ry": 0.25,
+      "scale": 1.12
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": -4.0,
+      "y": 0.43,
+      "z": 7.55,
+      "ry": 0.95,
+      "scale": 1.3
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 4.3,
+      "y": 0.007,
+      "z": 7.6,
+      "ry": 0.5,
+      "scale": 1.04
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 5.0,
+      "y": 0.007,
+      "z": 7.9,
+      "ry": 2.1,
+      "scale": 0.98
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -12.8,
+      "y": 0.117,
+      "z": 4.8,
+      "ry": 0.1,
+      "scale": 1.15
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 12.8,
+      "y": 0.007,
+      "z": 4.6,
+      "ry": 1.4,
+      "scale": 1.04
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 12.6,
+      "y": 0.007,
+      "z": -6.8,
+      "ry": 0.3,
+      "scale": 1.04
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -12.6,
+      "y": 0.114,
+      "z": -8.2,
+      "ry": 0.22,
+      "scale": 1.12
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": -6.5,
+      "y": 4.5,
+      "z": 15.2,
+      "ry": 0.0,
+      "scale": 1.2
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 6.5,
+      "y": 4.5,
+      "z": 15.2,
+      "ry": 0.0,
+      "scale": 1.2
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 0.0,
+      "y": 4.5,
+      "z": 20.5,
+      "ry": 0.0,
+      "scale": 1.25
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": -6.2,
+      "y": 7.45,
+      "z": -1.8,
+      "ry": 0.0,
+      "scale": 1.45
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 6.2,
+      "y": 7.45,
+      "z": -1.8,
+      "ry": 0.0,
+      "scale": 1.45
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 0.0,
+      "y": 7.45,
+      "z": -15.6,
+      "ry": 0.0,
+      "scale": 1.45
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": -6.5,
+      "y": 7.45,
+      "z": -22.5,
+      "ry": 0.0,
+      "scale": 1.4
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 6.5,
+      "y": 7.45,
+      "z": -22.5,
+      "ry": 0.0,
+      "scale": 1.4
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": -18.0,
+      "y": 4.4,
+      "z": 10.0,
+      "ry": 0.0,
+      "scale": 1.25
+    },
+    {
+      "model": "models/props/caged_hanging_light/caged_hanging_light_1k.gltf",
+      "x": 18.0,
+      "y": 4.4,
+      "z": 8.0,
+      "ry": 0.0,
+      "scale": 1.25
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": -13.78,
+      "y": 3.0,
+      "z": 9.0,
+      "ry": 1.57,
+      "scale": 1.45
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": 13.78,
+      "y": 3.0,
+      "z": 9.0,
+      "ry": -1.57,
+      "scale": 1.45
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": -13.78,
+      "y": 6.5,
+      "z": -14.5,
+      "ry": 1.57,
+      "scale": 1.5
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": 13.78,
+      "y": 6.5,
+      "z": -14.5,
+      "ry": -1.57,
+      "scale": 1.5
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": -3.2,
+      "y": -1.4,
+      "z": -11.78,
+      "ry": 0.0,
+      "scale": 1.5
+    },
+    {
+      "model": "models/props/industrial_wall_lamp/industrial_wall_lamp_1k.gltf",
+      "x": 3.2,
+      "y": -1.4,
+      "z": -11.78,
+      "ry": 0.0,
+      "scale": 1.5
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": -13.68,
+      "y": 1.153,
+      "z": 8.0,
+      "ry": 1.57,
+      "scale": 1.18
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": 13.68,
+      "y": 1.153,
+      "z": 8.0,
+      "ry": -1.57,
+      "scale": 1.18
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": -13.62,
+      "y": 5.324,
+      "z": -16.8,
+      "ry": 1.57,
+      "scale": 1.15
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": 13.62,
+      "y": 5.324,
+      "z": -16.8,
+      "ry": -1.57,
+      "scale": 1.15
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": -2.4,
+      "y": -3.008,
+      "z": -11.68,
+      "ry": 0.0,
+      "scale": 1.22
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": 2.8,
+      "y": -3.008,
+      "z": -11.68,
+      "ry": 0.0,
+      "scale": 1.22
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": -13.56,
+      "y": -3.008,
+      "z": 2.2,
+      "ry": 1.57,
+      "scale": 1.22
+    },
+    {
+      "model": "models/props/modular_industrial_pipes_01/modular_industrial_pipes_01_1k.gltf",
+      "x": 13.56,
+      "y": -3.008,
+      "z": 2.2,
+      "ry": -1.57,
+      "scale": 1.22
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -10.8,
+      "y": 4.314,
+      "z": -17.3,
+      "ry": 0.25,
+      "scale": 1.12
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": -10.7,
+      "y": 4.631,
+      "z": -17.25,
+      "ry": 0.85,
+      "scale": 1.3
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": 10.8,
+      "y": 4.314,
+      "z": -17.2,
+      "ry": -0.3,
+      "scale": 1.12
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": 10.7,
+      "y": 4.631,
+      "z": -17.15,
+      "ry": 0.2,
+      "scale": 1.3
+    },
+    {
+      "model": "models/props/korean_fire_extinguisher_01/korean_fire_extinguisher_01_1k.gltf",
+      "x": -13.65,
+      "y": 4.22,
+      "z": -11.2,
+      "ry": 1.57,
+      "scale": 0.95
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": -11.4,
+      "y": -4.193,
+      "z": 4.4,
+      "ry": 0.2,
+      "scale": 1.06
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": -10.6,
+      "y": -4.193,
+      "z": 4.9,
+      "ry": 1.4,
+      "scale": 1.0
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": 10.8,
+      "y": -4.08,
+      "z": 4.4,
+      "ry": -0.32,
+      "scale": 1.18
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": 10.7,
+      "y": -3.748,
+      "z": 4.35,
+      "ry": 0.5,
+      "scale": 1.3
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": -11.6,
+      "y": -4.193,
+      "z": -9.8,
+      "ry": 0.9,
+      "scale": 1.04
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 11.4,
+      "y": -4.193,
+      "z": -9.6,
+      "ry": 2.3,
+      "scale": 1.06
+    },
+    {
+      "model": "models/props/Barrel_01/Barrel_01_1k.gltf",
+      "x": 10.2,
+      "y": 0.007,
+      "z": -24.5,
+      "ry": 0.8,
+      "scale": 1.05
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -19.5,
+      "y": 0.12,
+      "z": 14.5,
+      "ry": 0.3,
+      "scale": 1.18
+    },
+    {
+      "model": "models/props/old_military_crate/old_military_crate_1k.gltf",
+      "x": -19.8,
+      "y": 0.114,
+      "z": -4.0,
+      "ry": 1.4,
+      "scale": 1.12
+    },
+    {
+      "model": "models/props/ammo_box/ammo_box_1k.gltf",
+      "x": -17.4,
+      "y": 0.028,
+      "z": 12.2,
+      "ry": 0.7,
+      "scale": 1.32
+    },
+    {
+      "model": "models/props/korean_fire_extinguisher_01/korean_fire_extinguisher_01_1k.gltf",
+      "x": 13.65,
+      "y": 0.02,
+      "z": -26.8,
+      "ry": -1.57,
+      "scale": 0.95
+    }
+  ],
+  "nav_nodes": [
+    {
+      "id": 0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 20.0,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 1,
+      "x": -8.2,
+      "y": 0.0,
+      "z": 15.0,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 2,
+      "x": 8.2,
+      "y": 0.0,
+      "z": 15.0,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 3,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 9.2,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 4,
+      "x": -12.0,
+      "y": 0.0,
+      "z": 13.5,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 5,
+      "x": 12.0,
+      "y": 0.0,
+      "z": 13.5,
+      "floor": 0,
+      "zone": "courtyard"
+    },
+    {
+      "id": 6,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0,
+      "floor": 0,
+      "zone": "atrium"
+    },
+    {
+      "id": 7,
+      "x": 0.0,
+      "y": 0.0,
+      "z": -5.0,
+      "floor": 0,
+      "zone": "atrium"
+    },
+    {
+      "id": 8,
+      "x": -11.8,
+      "y": 0.0,
+      "z": 3.5,
+      "floor": 0,
+      "zone": "atrium"
+    },
+    {
+      "id": 9,
+      "x": -11.8,
+      "y": 0.0,
+      "z": -3.5,
+      "floor": 0,
+      "zone": "atrium"
+    },
+    {
+      "id": 10,
+      "x": 11.8,
+      "y": 0.0,
+      "z": -18.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 11,
+      "x": 11.8,
+      "y": 0.0,
+      "z": -3.5,
+      "floor": 0,
+      "zone": "atrium"
+    },
+    {
+      "id": 12,
+      "x": -18.0,
+      "y": 0.0,
+      "z": 14.5,
+      "floor": 0,
+      "zone": "armory"
+    },
+    {
+      "id": 13,
+      "x": -18.0,
+      "y": 0.0,
+      "z": 5.0,
+      "floor": 0,
+      "zone": "armory"
+    },
+    {
+      "id": 14,
+      "x": -18.0,
+      "y": 0.0,
+      "z": -3.5,
+      "floor": 0,
+      "zone": "armory"
+    },
+    {
+      "id": 15,
+      "x": 18.0,
+      "y": 0.0,
+      "z": 14.5,
+      "floor": 0,
+      "zone": "biolab"
+    },
+    {
+      "id": 16,
+      "x": 18.0,
+      "y": 0.0,
+      "z": 2.0,
+      "floor": 0,
+      "zone": "biolab"
+    },
+    {
+      "id": 17,
+      "x": 18.0,
+      "y": 0.0,
+      "z": -3.5,
+      "floor": 0,
+      "zone": "biolab"
+    },
+    {
+      "id": 18,
+      "x": 0.0,
+      "y": 0.0,
+      "z": -18.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 19,
+      "x": -8.0,
+      "y": 0.0,
+      "z": -18.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 20,
+      "x": 8.0,
+      "y": 0.0,
+      "z": -18.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 21,
+      "x": 0.0,
+      "y": 0.0,
+      "z": -24.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 22,
+      "x": -11.8,
+      "y": 0.0,
+      "z": -18.5,
+      "floor": 0,
+      "zone": "generator"
+    },
+    {
+      "id": 23,
+      "x": -12.0,
+      "y": 2.1,
+      "z": 7.0,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 24,
+      "x": -12.0,
+      "y": 4.2,
+      "z": 1.0,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 25,
+      "x": -12.0,
+      "y": 4.2,
+      "z": -14.5,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 26,
+      "x": 12.0,
+      "y": 2.1,
+      "z": 7.0,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 27,
+      "x": 12.0,
+      "y": 4.2,
+      "z": 1.0,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 28,
+      "x": 12.0,
+      "y": 4.2,
+      "z": -14.5,
+      "floor": 1,
+      "zone": "catwalk"
+    },
+    {
+      "id": 29,
+      "x": 0.0,
+      "y": 4.2,
+      "z": -14.5,
+      "floor": 1,
+      "zone": "overlook"
+    },
+    {
+      "id": 30,
+      "x": -8.0,
+      "y": -2.1,
+      "z": -11.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 31,
+      "x": 8.0,
+      "y": -2.1,
+      "z": -11.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 32,
+      "x": -8.0,
+      "y": -4.2,
+      "z": -5.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 33,
+      "x": 8.0,
+      "y": -4.2,
+      "z": -5.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 34,
+      "x": -6.0,
+      "y": -4.2,
+      "z": 3.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 35,
+      "x": 6.0,
+      "y": -4.2,
+      "z": 3.5,
+      "floor": -1,
+      "zone": "vault"
+    },
+    {
+      "id": 36,
+      "x": 0.0,
+      "y": -4.2,
+      "z": 4.8,
+      "floor": -1,
+      "zone": "vault"
+    }
+  ],
+  "nav_edges": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      3
+    ],
+    [
+      2,
+      3
+    ],
+    [
+      1,
+      4
+    ],
+    [
+      2,
+      5
+    ],
+    [
+      3,
+      6
+    ],
+    [
+      4,
+      23
+    ],
+    [
+      5,
+      26
+    ],
+    [
+      6,
+      7
+    ],
+    [
+      7,
+      18
+    ],
+    [
+      8,
+      9
+    ],
+    [
+      9,
+      22
+    ],
+    [
+      11,
+      10
+    ],
+    [
+      10,
+      20
+    ],
+    [
+      4,
+      12
+    ],
+    [
+      12,
+      13
+    ],
+    [
+      13,
+      14
+    ],
+    [
+      14,
+      9
+    ],
+    [
+      5,
+      15
+    ],
+    [
+      15,
+      16
+    ],
+    [
+      16,
+      17
+    ],
+    [
+      17,
+      11
+    ],
+    [
+      18,
+      19
+    ],
+    [
+      18,
+      20
+    ],
+    [
+      18,
+      21
+    ],
+    [
+      19,
+      20
+    ],
+    [
+      19,
+      21
+    ],
+    [
+      20,
+      21
+    ],
+    [
+      19,
+      22
+    ],
+    [
+      23,
+      24
+    ],
+    [
+      24,
+      25
+    ],
+    [
+      25,
+      29
+    ],
+    [
+      26,
+      27
+    ],
+    [
+      27,
+      28
+    ],
+    [
+      28,
+      29
+    ],
+    [
+      19,
+      30
+    ],
+    [
+      30,
+      32
+    ],
+    [
+      20,
+      31
+    ],
+    [
+      31,
+      33
+    ],
+    [
+      32,
+      33
+    ],
+    [
+      32,
+      34
+    ],
+    [
+      33,
+      35
+    ],
+    [
+      34,
+      36
+    ],
+    [
+      35,
+      36
+    ],
+    [
+      34,
+      35
+    ]
+  ]
+}

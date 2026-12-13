@@ -9,3 +9,10 @@ gpu_trainer/checkpoints/
 .DS_Store
 *.log
 *.cpuprofile
+native/target/
+native/*.exe
+native/*.pdb
+assets_pipeline/raw_downloads/
+assets_pipeline/concept_art/
+assets_pipeline/previews/
+
